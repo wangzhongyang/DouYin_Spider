@@ -414,6 +414,19 @@ def test_send_message_body_carries_conversation_type(monkeypatch):
     assert body.ticket == "tk"
 
 
+def test_send_message_envelope_matches_pc_im_wire():
+    """2026-12-06 网页实录：build_number 不带 B、auth_type=1。
+
+    这两个字段错了 message/send 仍返回 OK，但消息会被静默丢弃，必须锁住。
+    """
+    from builder.proto import ProtoBuilder as PB
+
+    request = PB.build_normal_request(object(), 100)
+    assert request.sdk_version == "0.1.8"
+    assert request.build_number == "0d50935:feat/pc-im-group"
+    assert request.auth_type == 1
+
+
 def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
     captured: dict = {}
 

@@ -77,7 +77,8 @@
   - 直播间点赞
 - 💬 **抖音私信收发**
   - WebSocket 实时接收私信（文本 / 表情包 / 语音 / 图片 / 分享视频）
-  - 主动发送私信
+  - 主动发送私信（文本 / 图片 / 视频 / 文件 / 卡片）
+  - ⚠️ **语音私信只支持接收；Web / 桌面端通道都不支持发送**（原因见「私信发送语音」一节）
   - 创建 / 查询会话列表
 - 🤝 **互动操作**
   - 点赞视频
@@ -263,9 +264,13 @@ MCP_LOGIN_LOCK_SECONDS=300
 
 | 工具 | 作用 |
 |---|---|
-| `im_listen_status` | 看是否在连、连上没有、缓冲多少条、丢了多少 |
+| `im_listen_status` | 看是否在连、连上没有、缓冲多少条、丢了多少、建连尝试次数/最近错误 |
 | `im_listen_events(after_seq, limit, wait_seconds)` | 增量取新消息；`wait_seconds` 长轮询最多 25s |
 | `im_listen_start` / `im_listen_stop` | 手动启停（默认开机自动连，`MCP_IM_AUTOSTART=on`） |
+
+> 启动时建连要请求 `get_device_id`，开机 DNS/网络未就绪时可能失败。现在会在后台
+> 按 5s→5min 指数退避自动重建接收器，不需要重启服务；`im_listen_status` 的
+> `attempts` / `error` 可以看尝试次数和最近一次失败原因（连上后 `error` 清空）。
 
 每条事件含：`seq`、`type`（7 文本 / 5 表情 / 17 语音 / 27 图片 / 8 分享视频 / 50001 已读回执）、
 `uid`、**`conversation_type`（1 单聊 / 2 群聊）与 `chat_type`（single / group）**、
@@ -301,6 +306,71 @@ content 放在 `raw_content`（含 `width / height / image_type / aweType` 等�
 
 延迟参考（实测，上海→抖音，经 Cloudflare 隧道）：单次接口往返约 0.6–0.8s；
 私信推送到达 WS 后进缓冲是亚秒级，`im_listen_events` 一次取数约 0.4s。
+
+> **发送成功 ≠ 送达**：PC IM 的 protobuf 信封会随网页版本变化。2026-12-06 网页实录
+> 要求 `build_number=0d50935:feat/pc-im-group`（结尾没有 `B`）、`auth_type=1`；
+> 旧值（`...groupB` / `4`）下 `message/send` 同样返回 `OK`，但抖音会静默丢弃消息。
+> 另外账号被风控时也会出现同样的“发送方成功、接收方收不到”，需结合网页抓包和账号通知排查。
+
+#### 私信发送语音：PC 通道（Web / 桌面端）都不支持
+
+**结论：语音私信只能接收（type=17），本项目使用的 PC Web 通道和抖音聊天桌面端通道都无法发送。** 这是服务端能力限制，不是 content 字段没调对。
+
+实测证据（2026-12-05，小号 → 大号，同一会话）：
+
+| 通道 / 尝试 | 结果 |
+|---|---|
+| PC Web 文本 `type=7` | ✅ 送达 |
+| PC Web 语音 `type=17`（接收端明文 content：`resource_url.uri/url_list` + `duration` + `md5` + `voice_wave`） | ❌ 返回 `{"cmd":100,"message":"OK"}`，接收端收不到 |
+| PC Web 语音 `type=109`（`cipher_v2` 加密资源 `oid/skey/md5/data_size`） | ❌ 同上；发送端 WS 有回显，接收端无任何消息 |
+| 桌面端 HTTP 重放（`imapi3-normal.zijieapi.com` + Web Cookie + 桌面 ticket） | ❌ 文本也不送达；服务端返回 `status_code=10509`「请前往「抖音聊天」官网，升级最新版本」 |
+| 桌面端 App 自己发文本 | ✅ 送达 |
+| 桌面端 App 发语音 | ❌ UI 没有发送入口（渲染层只支持接收 17 / 109） |
+
+关键原因：
+
+- PC Web 端没有语音录制/上传协议；`/aweme/v1/web/im/upload/config/v2` 只下发 `public_image_config` / `inner_image_config` / `public_file_config` / `public_image_config_v2`，**没有语音空间**。
+- `ApplyUploadInner` 传 `FileType=audio` 返回 `30402 invalid fileType audio`；用真实语音空间 `douyin-user-audio-file` 返回 `30412 invalid space`。PC 的 STS 凭证只绑定到 `zhenzhen` / `maya_review` / `aweme_im_files` 三个空间。
+- 移动端、桌面端、Web 端是三个不同主机：
+  - Web：`imapi.douyin.com`
+  - 移动：`api3-normal-c.amemv.com`
+  - 桌面：`imapi3-normal.zijieapi.com`
+
+  服务端按客户端通道过滤语音消息，换 content 结构无效。
+- 桌面端 HTTP 重放虽然能读（`get_info_list` 正常返回 `status_code=0`），但写消息需要原生 SDK 的鉴权：`libimcppsdk.dylib` 会带 `X-Tt-Token` 和 `Request.token`，这两个值只在 App 进程内生成。纯 HTTP 重放即使补上桌面 ticket、`ext`、真实 device_id、真实 Cookie，也会被 `10509` 拒绝。
+
+APK 反编译拿到的移动端协议（供后续对齐 / 抓包参考）：
+
+- 语音 content 模型 `com.ss.android.ugc.aweme.im.sdk.chat.model.AudioContent`：
+  `resource_url` / `md5` / `duration`（毫秒）/ `voice_wave` / `audio_content_type` / `ai_audio_text`，以及继承自 `BaseContent` 的 `aweType`。
+- message_type：`17`（默认）或 `109`（AB 开启时，`aweType=10900` 的加密语音）。
+- 明文上传：`POST {API_HOST}/aweme/v1/upload/file/`，multipart `file` / `md5` / `file_type=mpeg` / `conv_short_id`，返回 `data` 即 `resource_url`。
+- 加密上传：`POST {API_HOST}/aweme/v1/im/audio/upload/`，返回 `uri/md5/skey/tkey`。
+- `API_HOST = https://{getAPI_HOST_I_SNSSDK()}/aweme/v1/`。
+
+桌面端注入的结论（2026-12-05 实测）：
+
+- 抖音聊天 1.1.36 的 Electron fuses：`EnableEmbeddedAsarIntegrityValidation=Disabled`、`EnableNodeOptionsEnvironmentVariable=Enabled`。
+- 用 `asar` 替换入口并在主进程注入本地接口可以让 hook 跑起来；但 App 重签名后 macOS Gatekeeper 报「文件已损坏」，ad-hoc 重签名后钥匙串 / 启动校验又会卡住。
+- 不关 SIP、不用开发者证书的前提下，这条路不可行。
+
+代码行为：`DouyinAPI.send_audio()` 和 `DouyinIMMedia.upload_audio()` 在缺少移动端抓包 payload 时会抛 `NotImplementedError`，**不会返回假成功**。
+
+如果确实要发送语音，需要移动端协议 + `x-argus` 签名。iOS 实测 `*.amemv.com` 拒绝 MITM（`certificate unknown`，`www.baidu.com` / `aweme.snssdk.com` 正常），即对主 API 通道做了证书固定；Android 7+ 默认不信任用户安装的 CA，抖音使用自研 TTNet（与 iOS 同一套网络栈）。实际可行的路径只有：**一台能跑 Frida 的安卓环境（旧备用机 / root 模拟器 / 云手机），登录小号后直接调用 App 的上传与发送函数**。单纯 MITM 抓包不够，因为缺的是签名能力，不是请求格式。
+
+接收端语音 content（type=17）供转发 / 保存参考：
+
+```json
+{
+  "resource_url": {"uri": "douyin-user-audio-file/xxx.mpeg", "url_list": ["https://..."]},
+  "duration": 2600,
+  "md5": "音频文件字节 md5",
+  "voice_wave": [0, 0.2375, 0.417, 0.4725],
+  "ai_audio_text": ""
+}
+```
+
+音频真实格式是 M4A/AAC-LC（44.1kHz 单声道，约 128kbps），`.mpeg` 只是扩展名。
 
 #### Scope 与写操作
 
@@ -343,6 +413,7 @@ ingress:
 - `dy_apis/douyin_api.py` 包含全部 API 接口封装，含直播间点赞、发消息、私信收发等
 - `dy_live/server.py` 包含直播间 WebSocket 监听逻辑
 - `dy_apis/douyin_recv_msg.py` 包含抖音私信 WebSocket 实时接收逻辑
+- 私信**语音只支持接收**，Web / 桌面端通道都不支持发送（详见「私信发送语音：PC 通道（Web / 桌面端）都不支持」）
 - `dy_apis/douyin_creator_api.py` 包含创作者中心上传 / 发布作品接口
 - `dy_apis/login_api.py` 包含扫码、手机号验证码登录逻辑
 - `dy_live/pk.py` 包含直播间 PK 事件解析
@@ -375,6 +446,7 @@ ingress:
 | 26/11/24 | - MCP 工具补齐到 79 个：评论/搜索/粉丝/通知的游标分页、私信图集/网页/名片/任意卡片、创作者合集/热点/章节/封面参数、批量下载；修正 `visibility` 文档（1 = 仅自己可见）、`poi` 必须是对象、`douyin_api_call` 的只读标注与 `MCP_ENABLE_WRITE` 绕过问题 |
 | 26/11/24 | - 私信支持群消息回复：新增会话列表（`im_conversations`，单聊/群聊分开查）、会话 ticket（`im_conversation_ticket`）、按会话发送（`im_send_text_to_conversation`，`conversation_type=2` 即群聊）；发送链路 `conversation_type` 参数化，不再写死 1 |
 | 26/11/24 | - 群消息补齐 @人 / 表情 / 引用回复（工具数 84）：`im_conversation_members`（成员 uid）、`emoji_list`（表情 token）、`sticker_favorites` / `sticker_collect`（收藏表情包列表、收藏/取消收藏）、`im_send_sticker_to_conversation`（群发表情包，`awe_type` 501=GIF / 510=消息贴纸）、`im_send_text_to_conversation` 支持 `mentions` / `emojis` / `reply`；回复走 `aweType=703 + ref_msg_info`；私信 type=5 事件补充 `image_id / uri / package_id` 便于直接收藏 |
+| 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
 
 ## 🤝 欢迎贡献 PR
 

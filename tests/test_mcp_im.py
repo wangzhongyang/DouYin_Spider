@@ -115,6 +115,104 @@ def test_stop_reports_not_running():
     assert manager.events()["running"] is False
 
 
+class BrokenReceiver(FakeReceiver):
+    """build 成功但 start 立刻异常退出，用来验证监督线程会重建。"""
+
+    def start(self):
+        raise RuntimeError("ws init failed")
+
+
+def test_start_retries_when_build_fails():
+    """开机 DNS 未就绪时 get_device_id 会失败，必须后台退避重连而不是永久放弃。"""
+    builds: list[int] = []
+    holder: dict = {}
+
+    def factory(on_event):
+        builds.append(1)
+        if len(builds) < 3:
+            raise OSError("Could not resolve host: www.douyin.com")
+        receiver = FakeReceiver(on_event)
+        holder["receiver"] = receiver
+        return receiver
+
+    manager = IMMessageManager(receiver_factory=factory)
+    manager.STARTUP_RETRY_BACKOFF_START = 0.1
+    manager.STARTUP_RETRY_BACKOFF_MAX = 0.1
+
+    first = manager.start()
+    assert first["running"] is True
+    assert first["connected"] is False
+    assert first["attempts"] == 1
+    assert "OSError" in (first["error"] or "")
+
+    deadline = time.time() + 2
+    while "receiver" not in holder and time.time() < deadline:
+        time.sleep(0.01)
+    assert "receiver" in holder, "后台重试成功后才会有接收器"
+    assert holder["receiver"].ready.wait(2)
+    status = manager.status()
+    assert len(builds) == 3
+    assert status["attempts"] == 3
+    assert status["connected"] is True
+    assert status["error"] is None
+    manager.stop()
+
+
+def test_stop_cancels_pending_startup_retry():
+    builds: list[int] = []
+
+    def factory(on_event):
+        builds.append(1)
+        raise OSError("dns still down")
+
+    manager = IMMessageManager(receiver_factory=factory)
+    manager.STARTUP_RETRY_BACKOFF_START = 0.02
+    manager.STARTUP_RETRY_BACKOFF_MAX = 0.02
+
+    manager.start()
+    deadline = time.time() + 2
+    while len(builds) < 3 and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(builds) >= 3, "后台应该已经重试过"
+
+    status = manager.stop()
+    assert status["running"] is False
+    stopped_at = len(builds)
+    time.sleep(0.15)
+    assert len(builds) == stopped_at, "stop 之后不能再发起重试"
+
+
+def test_rebuilds_receiver_after_unexpected_exit():
+    """接收器线程意外退出（非 stop 触发）也要重建，不能静默死掉。"""
+    builds: list[int] = []
+    holder: dict = {}
+
+    def factory(on_event):
+        builds.append(1)
+        if len(builds) == 1:
+            return BrokenReceiver(on_event)
+        receiver = FakeReceiver(on_event)
+        holder["receiver"] = receiver
+        return receiver
+
+    manager = IMMessageManager(receiver_factory=factory)
+    manager.STARTUP_RETRY_BACKOFF_START = 0.05
+    manager.STARTUP_RETRY_BACKOFF_MAX = 0.1
+
+    manager.start()
+    deadline = time.time() + 2
+    while "receiver" not in holder and time.time() < deadline:
+        time.sleep(0.01)
+    assert "receiver" in holder, "第一个接收器异常退出后应该重建"
+    assert holder["receiver"].ready.wait(2)
+    status = manager.status()
+    assert len(builds) == 2
+    assert status["attempts"] == 2
+    assert status["connected"] is True
+    assert status["error"] is None
+    manager.stop()
+
+
 def test_ws_frame_is_parsed_into_event():
     from dy_apis.douyin_recv_msg import DouyinRecvMsg
     from static import Live_pb2, Response_pb2

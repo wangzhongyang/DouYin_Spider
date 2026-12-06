@@ -7,6 +7,9 @@ MCP 工具按自增 ``seq`` 增量取。缓冲有上限（``MCP_IM_BUFFER``）�
 
 连接与解析完全复用 ``dy_apis/douyin_recv_msg.py``（只加了 ``on_event`` 回调），
 断线重连、重连退避都是那份实现自己的逻辑。
+
+服务启动时如果 ``get_device_id`` 因 DNS/网络瞬断失败（开机时很常见），
+这里会在后台按指数退避重建接收器，不需要重启服务。
 """
 from __future__ import annotations
 
@@ -17,10 +20,19 @@ from collections import deque
 from datetime import datetime
 from typing import Any, Callable
 
+from loguru import logger
+
 MAX_WAIT_SECONDS = 25  # 单次长轮询上限，避免撞客户端超时
 
 
 class IMMessageManager:
+    # 启动/重建接收器失败后的退避：5 秒起，指数翻倍，上限 5 分钟。
+    # 建连前要请求 get_device_id，开机时 DNS 尚未就绪属于常见瞬断
+    # （2026-12-05 实测），失败一次就永久放弃只能靠重启服务，所以必须重试；
+    # 上限 5 分钟避免持续故障时频繁打抖音接口。
+    STARTUP_RETRY_BACKOFF_START = 5.0
+    STARTUP_RETRY_BACKOFF_MAX = 300.0
+
     def __init__(self, buffer_size: int = 5000, receiver_factory: Callable[..., Any] | None = None):
         self._buffer_size = max(100, int(buffer_size))
         self._receiver_factory = receiver_factory
@@ -35,6 +47,9 @@ class IMMessageManager:
         self._last_event_at: float | None = None
         self._error: str | None = None
         self._dropped = 0
+        self._stop_event = threading.Event()
+        self._auth: Any = None
+        self._attempts = 0
 
     # ── 生命周期 ─────────────────────────────────────────────
     def configure(self, buffer_size: int) -> None:
@@ -52,21 +67,31 @@ class IMMessageManager:
             if self._thread is not None and self._thread.is_alive():
                 return self.status()
             self._error = None
+            self._stop_event.clear()
+            self._auth = auth
+            self._started_at = time.time()
+            self._attempts = 0
 
-        # 建连接（含 get_device_id 请求）放在锁外，别卡住 status/events
+        # 第一次建连同步做（和旧行为一致），调用方能立刻拿到真实的 connected/error。
+        # 失败不返回，而是把错误留在 status 里，由后台线程按退避继续重试。
+        receiver = None
         try:
             receiver = self._build_receiver(auth)
         except Exception as exc:
             with self._lock:
-                self._error = f"{type(exc).__name__}: {exc}"[:300]
-            return self.status()
+                self._error = _short_error(exc)
 
         with self._lock:
-            self._receiver = receiver
+            self._attempts += 1
             self._running = True
-            self._started_at = time.time()
-            self._thread = threading.Thread(target=self._run, name="douyin-im-recv", daemon=True)
+            self._receiver = receiver
+            self._thread = threading.Thread(
+                target=self._run, args=(receiver,), name="douyin-im-recv", daemon=True
+            )
             self._thread.start()
+        if receiver is None:
+            logger.warning("私信接收器启动失败，{}s 后自动重试：{}",
+                           self.STARTUP_RETRY_BACKOFF_START, self._error)
         return self.status()
 
     def _build_receiver(self, auth: Any):
@@ -80,19 +105,66 @@ class IMMessageManager:
             auth = douyin_auth()
         return DouyinRecvMsg(auth, auto_reconnect=True, on_event=self.push)
 
-    def _run(self) -> None:
-        receiver = self._receiver
+    def _run(self, receiver: Any) -> None:
+        """监督接收器：建连失败或线程意外退出时，按退避重建而不是直接放弃。"""
+        backoff = self.STARTUP_RETRY_BACKOFF_START
+        # start() 的同步建连如果已经失败（receiver is None），这里先等一个退避再试，
+        # 避免调用方刚拿到 error 就被后台立刻重试。
+        delay = backoff if receiver is None else 0.0
         try:
-            receiver.start()  # 阻塞；内部自带断线重连
-        except Exception as exc:  # pragma: no cover - 依赖网络
-            with self._lock:
-                self._error = f"{type(exc).__name__}: {exc}"[:300]
+            while not self._stop_event.is_set():
+                if receiver is None:
+                    if delay and self._stop_event.wait(delay):
+                        break
+                    delay = 0.0
+                    try:
+                        receiver = self._build_receiver(self._auth)
+                    except Exception as exc:
+                        with self._lock:
+                            self._attempts += 1
+                            self._error = _short_error(exc)
+                        logger.warning("私信接收器重建失败（第 {} 次），{}s 后重试：{}",
+                                       self._attempts, backoff, self._error)
+                        delay = backoff
+                        backoff = min(backoff * 2, self.STARTUP_RETRY_BACKOFF_MAX)
+                        continue
+                    with self._lock:
+                        self._attempts += 1
+                        self._receiver = receiver
+                        self._error = None
+                    logger.info("私信接收器已重建，开始连接")
+
+                if self._stop_event.is_set():
+                    break
+                try:
+                    receiver.start()  # 阻塞；内部自带断线重连
+                except Exception as exc:  # pragma: no cover - 依赖网络
+                    with self._lock:
+                        self._error = _short_error(exc)
+                    logger.warning("私信连接异常退出：{}", self._error)
+                finally:
+                    with self._lock:
+                        if self._receiver is receiver:
+                            self._receiver = None
+
+                if self._stop_event.is_set():
+                    break
+                if getattr(receiver, "_ever_opened", False):
+                    # 连上过再断，说明不是持久故障，退避重置
+                    backoff = self.STARTUP_RETRY_BACKOFF_START
+                logger.warning("私信连接线程已退出，{}s 后重建", backoff)
+                delay = backoff
+                backoff = min(backoff * 2, self.STARTUP_RETRY_BACKOFF_MAX)
+                receiver = None
         finally:
             with self._lock:
                 self._running = False
+                if self._stop_event.is_set():
+                    self._receiver = None
 
     def stop(self, timeout: float = 5.0) -> dict:
         with self._lock:
+            self._stop_event.set()
             receiver, thread = self._receiver, self._thread
         if receiver is not None:
             try:
@@ -159,8 +231,14 @@ class IMMessageManager:
                 "buffer_size": self._buffer_size,
                 "dropped": self._dropped,
                 "received": getattr(receiver, "received", 0) if receiver else 0,
+                "attempts": self._attempts,
                 "error": self._error,
             }
+
+
+def _short_error(exc: BaseException) -> str:
+    # 300 沿用原实现的上限，避免把整段 HTML/堆栈塞进 status 响应
+    return f"{type(exc).__name__}: {exc}"[:300]
 
 
 def _iso(ts: float | None) -> str | None:

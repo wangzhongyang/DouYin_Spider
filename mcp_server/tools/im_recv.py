@@ -26,7 +26,8 @@ from ._common import read_tool
 def im_listen_start() -> dict:
     """启动私信实时监听（已启动则直接返回当前状态）。
 
-    长连接建在服务端，断线会自动按退避重连；收到的消息进内存缓冲，用
+    长连接建在服务端，断线会自动按退避重连；启动时若网络/DNS 未就绪导致建连失败，
+    也会在后台按退避自动重试，不需要重启服务。收到的消息进内存缓冲，用
     im_listen_events 取。重复调用安全。
     """
     manager = get_manager()
@@ -36,7 +37,10 @@ def im_listen_start() -> dict:
 
 @read_tool
 def im_listen_status() -> dict:
-    """查看私信监听状态：是否在连、连上了没、缓冲里有多少、丢过多少。"""
+    """查看私信监听状态：是否在连、连上了没、缓冲里有多少、丢过多少。
+
+    ``attempts`` 是建连尝试次数，``error`` 是最近一次失败原因（成功后清空）。
+    """
     return get_manager().status()
 
 

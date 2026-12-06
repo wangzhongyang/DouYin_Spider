@@ -141,7 +141,23 @@ class DouyinRecvMsg:
                 print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】用户表情包消息:{event["url"]}')
             elif msg_type == 17:
                 event['url'] = content['resource_url']['url_list'][0]
+                # 原始 content 原样透出：PC Web 通道不支持发送语音（见 README），
+                # 这里保留完整字段（uri/md5/duration/voice_wave 等）供转发/保存，
+                # 以及后续对齐移动端协议时参考。
+                event['raw_content'] = content
                 print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】语音信息:{content["resource_url"]["url_list"][0]}')
+                print('  voice_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
+            elif msg_type == 109:
+                # 加密语音：移动端用 cipher_v2 上传后只带 oid/skey/md5。PC Web
+                # 通道发送这类消息会被服务端静默丢弃（见 README），但接收移动端
+                # 消息时仍可能遇到，原样透出字段便于转发/对齐。
+                event['raw_content'] = content
+                resource = content.get('resource_url') or {}
+                urls = resource.get('url_list') or []
+                event['url'] = urls[0] if urls else ''
+                event['uri'] = str(resource.get('uri') or resource.get('oid') or '')
+                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】加密语音消息')
+                print('  voice109_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
             elif msg_type == 27:
                 event['url'] = content['resource_url']['origin_url_list'][0]
                 print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】图片信息:{content["resource_url"]["origin_url_list"][0]}')

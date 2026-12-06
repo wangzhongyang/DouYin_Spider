@@ -19,7 +19,9 @@ class ProtoBuilder:
     # main-site version.  These values are present on every current
     # imapi request (conversation reads as well as message sends).
     SDK_VERSION = "0.1.8"
-    BUILD_NUMBER = "0d50935:feat/pc-im-groupB"
+    # 2026-12-06 PC 网页实录：build_number 结尾**没有** B；旧值带 B 时
+    # message/send 同样回 message=OK，但消息会被服务端静默丢弃。
+    BUILD_NUMBER = "0d50935:feat/pc-im-group"
 
     @staticmethod
     def build_normal_request(auth, cmd):
@@ -61,7 +63,8 @@ class ProtoBuilder:
         request.headers['timezone_name'] = 'Asia/Shanghai'
         request.headers['deviceId'] = '0'
         request.headers['is-retry'] = '0'
-        request.auth_type = 4
+        # 2026-12-06 PC 网页实录是 1；旧值 4 会让服务端回 OK 但不投递。
+        request.auth_type = 1
         request.biz = 'douyin_web'
         request.access = 'web_sdk'
         # Current PC IM envelopes authenticate the HTTP request with
