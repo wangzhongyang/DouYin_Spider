@@ -427,6 +427,57 @@ def test_send_message_envelope_matches_pc_im_wire():
     assert request.auth_type == 1
 
 
+def _send_receipt(inner: bytes, trace: str = "trace-123") -> bytes:
+    from builder.proto import ProtoBuilder as PB
+
+    body = PB.proto_field_bytes(100, inner)
+    return (
+        PB.proto_field_varint(1, 100)
+        + PB.proto_field_varint(2, 1)
+        + PB.proto_field_bytes(4, b"OK")
+        + PB.proto_field_bytes(6, body)
+        + PB.proto_field_bytes(7, trace.encode())
+    )
+
+
+def test_parse_send_receipt_success_and_silent_failure():
+    """message=OK 不够：成功要 server_message_id，失败要解码 body.100.6 的 JSON。"""
+    import json
+
+    from builder.proto import ProtoBuilder as PB
+    from dy_apis.douyin_api import _parse_send_receipt
+
+    ok_inner = (
+        PB.proto_field_varint(1, 123456789)
+        + PB.proto_field_varint(3, 0)
+        + PB.proto_field_bytes(4, b"client-msg-id")
+        + PB.proto_field_varint(5, 0)
+    )
+    ok = _parse_send_receipt(_send_receipt(ok_inner))
+    assert ok["server_message_id"] == 123456789
+    assert ok["status_code"] == 0
+    assert ok["check_code"] == 0
+    assert ok["trace_id"] == "trace-123"
+
+    detail = {
+        "status_code": 7911,
+        "tips": "",
+        "status_msg": {"msg_type": 1, "msg_content": {"tips": "系统繁忙，重新登录后可以正常使用私信功能"}},
+        "raw_check_code": 2,
+    }
+    fail_inner = (
+        PB.proto_field_varint(3, 3)
+        + PB.proto_field_bytes(4, b"client-msg-id")
+        + PB.proto_field_varint(5, 2)
+        + PB.proto_field_bytes(6, json.dumps(detail, ensure_ascii=False).encode())
+    )
+    fail = _parse_send_receipt(_send_receipt(fail_inner))
+    assert fail["server_message_id"] == 0
+    assert fail["status_code"] == 7911
+    assert fail["check_code"] == 2
+    assert "重新登录" in fail["tips"]
+
+
 def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
     captured: dict = {}
 

@@ -216,10 +216,22 @@ MCP_WRITE_RATE_LIMIT=300                  # 写接口滑动窗口（次）
 MCP_WRITE_RATE_WINDOW=600                 # 窗口秒数
 MCP_LOGIN_MAX_FAILS=5                     # 同 IP 失败几次后锁定
 MCP_LOGIN_LOCK_SECONDS=300
+MCP_LOG_LEVEL=INFO                        # loguru 级别
+MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份，保留 3 天
 ```
 
 `MCP_SECRET_KEY` 留空会自动生成到 `datas/mcp/secret.key`（0600），用于给
 `/login?req=…` 链接签名；OAuth 状态存在 `datas/mcp/oauth.db`（SQLite，已 gitignore）。
+
+#### 日志
+
+- 默认写到项目根目录 `logs/mcp-YYYY-MM-DD.log`（可用 `MCP_LOG_DIR` 改目录）
+- 每天 0 点切分，loguru 自动保留最近 **3 天**；`MCP_LOG_LEVEL` 控制级别
+- uvicorn 的 access/error 日志也统一进同一份文件；launchd 的 stdout/stderr 已指向
+  `/dev/null`，不会再产生无轮转的 `mcp.out.log` / `mcp.err.log`
+- 私信发送日志会带 `server_message_id`、`trace_id`、`build/auth_type`；如果接口
+  返回 `message=OK` 但回执 `status_code≠0`（例如 7911），会打 ERROR 并返回
+  `ok=false`，不再把“已提交”伪装成“已送达”
 
 #### 对外端点
 
@@ -310,6 +322,9 @@ content 放在 `raw_content`（含 `width / height / image_type / aweType` 等�
 > **发送成功 ≠ 送达**：PC IM 的 protobuf 信封会随网页版本变化。2026-12-06 网页实录
 > 要求 `build_number=0d50935:feat/pc-im-group`（结尾没有 `B`）、`auth_type=1`；
 > 旧值（`...groupB` / `4`）下 `message/send` 同样返回 `OK`，但抖音会静默丢弃消息。
+> 现在发送函数会解析 `body.100` 回执：带 `server_message_id` 才算成功；若
+> `status_code≠0`（例如 7911）会打 ERROR 并返回 `ok=false`，日志里同时带
+> `trace_id` / `tips`，可直接定位。
 > 另外账号被风控时也会出现同样的“发送方成功、接收方收不到”，需结合网页抓包和账号通知排查。
 
 #### 私信发送语音：PC 通道（Web / 桌面端）都不支持

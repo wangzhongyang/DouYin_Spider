@@ -13,6 +13,7 @@ from loguru import logger
 
 from . import __version__
 from .app import build_app, build_config
+from .log_setup import configure_logging
 from . import tools as tool_pkg
 
 
@@ -56,6 +57,8 @@ def main(argv: list[str] | None = None) -> int:
 
     host = args.host or config.host
     port = args.port or config.port
+    log_dir = configure_logging(config.log_level)
+    logger.info("日志目录：{}（每天一份，保留 3 天）", log_dir)
     app = build_app(config)
 
     if config.im_autostart:
@@ -71,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     logger.info("监听 http://{}:{}（公网入口 {}）", host, port, config.public_url)
-    uvicorn.run(app, host=host, port=port, log_level=config.log_level.lower())
+    uvicorn.run(app, host=host, port=port, log_level=config.log_level.lower(),
+                log_config=None)
     return 0
 
 

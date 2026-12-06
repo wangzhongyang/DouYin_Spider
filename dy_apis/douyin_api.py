@@ -26,6 +26,75 @@ def _pb_text(values, default=""):
     value = values[0]
     return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
+
+def _parse_send_receipt(content: bytes) -> dict:
+    """解析 ``message/send`` 的 protobuf 回执里 ``protobuf_to_dict`` 看不到的字段。
+
+    成功回执：``body.100.1`` 是 server_message_id，``3/5`` 为 0；
+    静默失败：没有 server_message_id，``3/5`` 非 0，``6`` 是 JSON
+    （``status_code`` / ``status_msg.msg_content.tips``）。
+    所以 ``message=OK`` 不能单独作为送达依据，必须看这里的状态码。
+    """
+    receipt = {
+        "server_message_id": 0,
+        "status_code": 0,
+        "check_code": 0,
+        "tips": "",
+        "trace_id": "",
+    }
+    try:
+        import blackboxprotobuf
+
+        tree, _ = blackboxprotobuf.decode_message(content)
+    except Exception:  # 回执解析失败时不影响主流程，按未知处理
+        return receipt
+
+    def pick(node, key):
+        if not isinstance(node, dict):
+            return None
+        if key in node:
+            return node[key]
+        try:
+            return node.get(int(key))
+        except (TypeError, ValueError):
+            return None
+
+    def first(node):
+        return node[0] if isinstance(node, list) and node else node
+
+    trace = pick(tree, "7")
+    if isinstance(trace, bytes):
+        trace = trace.decode("utf-8", "replace")
+    receipt["trace_id"] = str(trace or "")
+    body = first(pick(tree, "6"))
+    send_body = first(pick(body, "100"))
+    if not isinstance(send_body, dict):
+        return receipt
+
+    def as_int(value):
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    receipt["server_message_id"] = as_int(pick(send_body, "1"))
+    receipt["status_code"] = as_int(pick(send_body, "3"))
+    receipt["check_code"] = as_int(pick(send_body, "5"))
+    detail = pick(send_body, "6")
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", "replace")
+    if detail:
+        try:
+            data = json.loads(detail)
+            receipt["status_code"] = as_int(data.get("status_code")) or receipt["status_code"]
+            receipt["check_code"] = as_int(data.get("raw_check_code")) or receipt["check_code"]
+            status_msg = data.get("status_msg") or {}
+            tips = (status_msg.get("msg_content") or {}).get("tips")
+            receipt["tips"] = str(tips or data.get("tips") or "")
+        except (TypeError, ValueError):
+            receipt["tips"] = str(detail)[:300]
+    return receipt
+
 import static.Response_pb2 as ResponseProto
 from builder.auth import DouyinAuth
 from builder.header import HeaderBuilder, HeaderType
@@ -2677,12 +2746,37 @@ class DouyinAPI:
         responseProto = ResponseProto.Response()
         responseProto.ParseFromString(resp.content)
         resp_json = protobuf_to_dict(responseProto)
-        success = resp_json.get('message') == 'OK'
-        if success:
-            logger.info(f'私信发送成功 conversation_id={conversation_id}')
+        receipt = _parse_send_receipt(resp.content)
+        # message=OK 只代表请求被受理；真正的投递结果在 body.100 里：
+        # 成功带 server_message_id 且 status_code=0，失败可能仍 message=OK，
+        # 但 status_code 非 0（例如 7911），必须按状态码判断。
+        accepted = resp_json.get('message') == 'OK'
+        delivered = accepted and receipt['status_code'] == 0
+        envelope = (f"build={requestProto.build_number} "
+                    f"auth_type={requestProto.auth_type}")
+        if delivered:
+            logger.info(
+                '私信已提交 conversation_id={} type={} msg_type={} envelope={} '
+                'server_message_id={} trace_id={}',
+                conversation_id, conversation_type, message_type, envelope,
+                receipt['server_message_id'] or '-', receipt['trace_id'] or '-',
+            )
+            if not receipt['server_message_id']:
+                logger.warning(
+                    '私信回执没有 server_message_id，可能未真正入会话 '
+                    'conversation_id={} trace_id={}',
+                    conversation_id, receipt['trace_id'] or '-',
+                )
         else:
-            logger.error(f'私信发送失败 {resp_json}')
-        return success
+            logger.error(
+                '私信未投递 conversation_id={} type={} msg_type={} envelope={} '
+                'http={} message={} status_code={} check_code={} tips={} trace_id={} resp={}',
+                conversation_id, conversation_type, message_type, envelope,
+                resp.status_code, resp_json.get('message'), receipt['status_code'],
+                receipt['check_code'], receipt['tips'] or '-',
+                receipt['trace_id'] or '-', resp_json,
+            )
+        return delivered
 
     @staticmethod
     def build_text_content(text: str = "", *, conversation_id: str = "",
