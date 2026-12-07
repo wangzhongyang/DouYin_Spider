@@ -5,6 +5,8 @@ import time
 
 from websocket import ABNF, WebSocketApp
 
+from loguru import logger
+
 from dy_apis.douyin_api import DouyinAPI
 from builder.auth import DouyinAuth
 from builder.header import HeaderBuilder
@@ -100,76 +102,110 @@ class DouyinRecvMsg:
             print(f"\033[31m### on_event 回调异常: {type(exc).__name__}: {exc} ###\033[m")
 
     def on_message(self, ws, message):
-        frame = Live_pb2.PushFrame()
-        frame.ParseFromString(message)
-        if frame.payloadType == 'pb':
-            response = Response_pb2.Response()
-            response.ParseFromString(frame.payload)
-            notify = response.body.new_message_notify
-            message_obj = notify.message
-            sender = message_obj.sender
-            content = json.loads(message_obj.content)
-            msg_type = message_obj.message_type
-            conversation_id = message_obj.conversation_id
-            index = message_obj.index_in_conversation
+        try:
+            frame = Live_pb2.PushFrame()
+            frame.ParseFromString(message)
+            if frame.payloadType == 'pb':
+                response = Response_pb2.Response()
+                response.ParseFromString(frame.payload)
+                notify = response.body.new_message_notify
+                message_obj = notify.message
+                sender = message_obj.sender
+                raw_content = message_obj.content
+                try:
+                    content = json.loads(raw_content)
+                except (TypeError, ValueError):
+                    # 已读回执等消息可能没有 content；不能因为一条脏消息
+                    # 让 websocket-client 的 callback 抛异常。
+                    logger.warning(
+                        "私信 content 不是 JSON，按空内容处理 type={} conversation_id={} raw={!r}",
+                        message_obj.message_type, message_obj.conversation_id,
+                        (raw_content or '')[:200],
+                    )
+                    content = {}
+                if not isinstance(content, dict):
+                    content = {"value": content}
+                msg_type = message_obj.message_type
+                conversation_id = message_obj.conversation_id
+                index = message_obj.index_in_conversation
 
-            conversation_type = int(message_obj.conversation_type or 0)
-            event = {
-                'type': msg_type,
-                'uid': int(sender or 0),
-                # 1 单聊 / 2 群聊（抖音 PC IM 的取值），未知值原样保留
-                'conversation_type': conversation_type,
-                'chat_type': {1: 'single', 2: 'group'}.get(conversation_type, f'type_{conversation_type}'),
-                'conversation_id': conversation_id,
-                'conversation_short_id': int(message_obj.conversation_short_id or 0),
-                'index': int(index or 0),
-                'server_message_id': str(message_obj.server_message_id or ''),
-                'ts': int(time.time() * 1000),
-            }
-            if msg_type == 7:
-                event['text'] = content.get('text', '')
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】文本消息:{content["text"]}')
-            elif msg_type == 5:
-                url_info = content.get('url') or {}
-                event['url'] = (url_info.get('url_list') or [''])[0]
-                event['image_id'] = str(content.get('image_id') or '')
-                event['uri'] = str(url_info.get('uri') or '')
-                event['package_id'] = content.get('package_id') or 0
-                event['display_name'] = content.get('display_name') or ''
-                # 原始 content 原样透出：转发时需要 width/height/image_type/aweType 等
-                event['raw_content'] = content
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】用户表情包消息:{event["url"]}')
-            elif msg_type == 17:
-                event['url'] = content['resource_url']['url_list'][0]
-                # 原始 content 原样透出：PC Web 通道不支持发送语音（见 README），
-                # 这里保留完整字段（uri/md5/duration/voice_wave 等）供转发/保存，
-                # 以及后续对齐移动端协议时参考。
-                event['raw_content'] = content
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】语音信息:{content["resource_url"]["url_list"][0]}')
-                print('  voice_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
-            elif msg_type == 109:
-                # 加密语音：移动端用 cipher_v2 上传后只带 oid/skey/md5。PC Web
-                # 通道发送这类消息会被服务端静默丢弃（见 README），但接收移动端
-                # 消息时仍可能遇到，原样透出字段便于转发/对齐。
-                event['raw_content'] = content
-                resource = content.get('resource_url') or {}
-                urls = resource.get('url_list') or []
-                event['url'] = urls[0] if urls else ''
-                event['uri'] = str(resource.get('uri') or resource.get('oid') or '')
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】加密语音消息')
-                print('  voice109_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
-            elif msg_type == 27:
-                event['url'] = content['resource_url']['origin_url_list'][0]
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】图片信息:{content["resource_url"]["origin_url_list"][0]}')
-            elif msg_type == 8:
-                event['item_id'] = str(content.get('itemId', ''))
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】分享视频信息:视频ID{content["itemId"]}')
-            elif msg_type == 50001:
-                event['read_index'] = int(content.get('read_index') or 0)
-                print(f'对方已读，消息标号:{content["read_index"]}')
-            self._emit(event)
-        elif frame.payloadType == 'text/json':
-            print(json.loads(frame.payload))
+                conversation_type = int(message_obj.conversation_type or 0)
+                event = {
+                    'type': msg_type,
+                    'uid': int(sender or 0),
+                    # 1 单聊 / 2 群聊（抖音 PC IM 的取值），未知值原样保留
+                    'conversation_type': conversation_type,
+                    'chat_type': {1: 'single', 2: 'group'}.get(conversation_type, f'type_{conversation_type}'),
+                    'conversation_id': conversation_id,
+                    'conversation_short_id': int(message_obj.conversation_short_id or 0),
+                    'index': int(index or 0),
+                    'server_message_id': str(message_obj.server_message_id or ''),
+                    'ts': int(time.time() * 1000),
+                }
+                try:
+                    if msg_type == 7:
+                        event['text'] = content.get('text', '')
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】文本消息:{event["text"]}')
+                    elif msg_type == 5:
+                        url_info = content.get('url') or {}
+                        event['url'] = (url_info.get('url_list') or [''])[0]
+                        event['image_id'] = str(content.get('image_id') or '')
+                        event['uri'] = str(url_info.get('uri') or '')
+                        event['package_id'] = content.get('package_id') or 0
+                        event['display_name'] = content.get('display_name') or ''
+                        # 原始 content 原样透出：转发时需要 width/height/image_type/aweType 等
+                        event['raw_content'] = content
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】用户表情包消息:{event["url"]}')
+                    elif msg_type == 17:
+                        resource = content.get('resource_url') or {}
+                        urls = resource.get('url_list') or []
+                        event['url'] = urls[0] if urls else ''
+                        # 原始 content 原样透出：PC Web 通道不支持发送语音（见 README），
+                        # 这里保留完整字段（uri/md5/duration/voice_wave 等）供转发/保存，
+                        # 以及后续对齐移动端协议时参考。
+                        event['raw_content'] = content
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】语音信息:{event["url"]}')
+                        print('  voice_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
+                    elif msg_type == 109:
+                        # 加密语音：移动端用 cipher_v2 上传后只带 oid/skey/md5。PC Web
+                        # 通道发送这类消息会被服务端静默丢弃（见 README），但接收移动端
+                        # 消息时仍可能遇到，原样透出字段便于转发/对齐。
+                        event['raw_content'] = content
+                        resource = content.get('resource_url') or {}
+                        urls = resource.get('url_list') or []
+                        event['url'] = urls[0] if urls else ''
+                        event['uri'] = str(resource.get('uri') or resource.get('oid') or '')
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】加密语音消息')
+                        print('  voice109_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
+                    elif msg_type == 27:
+                        resource = content.get('resource_url') or {}
+                        urls = resource.get('origin_url_list') or []
+                        event['url'] = urls[0] if urls else ''
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】图片信息:{event["url"]}')
+                    elif msg_type == 8:
+                        event['item_id'] = str(content.get('itemId', ''))
+                        print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】分享视频信息:视频ID{event["item_id"]}')
+                    elif msg_type == 50001:
+                        event['read_index'] = int(content.get('read_index') or 0)
+                        print(f'对方已读，消息标号:{event["read_index"]}')
+                except Exception as exc:  # 单条消息字段异常不应打断整条推送连接
+                    logger.warning(
+                        "私信事件解析失败 type={} conversation_id={} error={}: {}",
+                        msg_type, conversation_id, type(exc).__name__, exc,
+                    )
+                    event['raw_content'] = content
+                    event['parse_error'] = f'{type(exc).__name__}: {exc}'
+                self._emit(event)
+            elif frame.payloadType == 'text/json':
+                try:
+                    print(json.loads(frame.payload))
+                except (TypeError, ValueError) as exc:
+                    logger.warning(
+                        "私信 text/json 帧不是 JSON：{} raw={!r}",
+                        exc, (frame.payload or '')[:200],
+                    )
+        except Exception as exc:  # 帧本身损坏时只丢这一条
+            logger.warning("私信帧解析失败 {}: {}", type(exc).__name__, exc)
 
     def on_error(self, ws, error):
         print("\033[31m### error ###")

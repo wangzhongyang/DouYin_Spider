@@ -265,6 +265,42 @@ def test_ws_frame_without_hook_does_not_raise(capsys):
     assert receiver.received == 1
 
 
+@pytest.mark.parametrize(
+    "msg_type,content",
+    [
+        (50001, ""),          # 已读回执缺 read_index
+        (50001, "not-json"),  # content 不是 JSON
+        (7, ""),              # 文本消息空 content
+        (17, ""),             # 语音缺 resource_url
+        (27, ""),             # 图片缺 resource_url
+        (8, ""),              # 分享视频缺 itemId
+    ],
+)
+def test_malformed_message_content_does_not_break_callback(msg_type, content):
+    """单条脏消息不能把 websocket callback 打挂，否则整条推送链路会漏消息。"""
+    from dy_apis.douyin_recv_msg import DouyinRecvMsg
+    from static import Live_pb2, Response_pb2
+
+    response = Response_pb2.Response()
+    notify = response.body.new_message_notify
+    notify.message.conversation_id = "conversation-1"
+    notify.message.message_type = msg_type
+    notify.message.sender = 42
+    notify.message.content = content
+    frame = Live_pb2.PushFrame(payloadType="pb", payload=response.SerializeToString())
+
+    captured: list[dict] = []
+    receiver = DouyinRecvMsg.__new__(DouyinRecvMsg)
+    receiver.on_event = captured.append
+    receiver.received = 0
+    receiver.on_message(None, frame.SerializeToString())
+
+    assert len(captured) == 1
+    assert captured[0]["type"] == msg_type
+    if msg_type == 50001:
+        assert captured[0]["read_index"] == 0
+
+
 @pytest.mark.parametrize("wait_seconds", [0, 1])
 def test_events_clamps_wait_seconds(wait_seconds):
     manager, holder = make_manager()
