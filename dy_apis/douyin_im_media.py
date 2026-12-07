@@ -10,12 +10,15 @@ Commit 结果转换成 IM message content；鉴权与 protobuf 发送仍由
 所有 STS、session key 和加密密钥只保存在内存中，不写日志、不落盘。
 """
 
+import base64
 import json
 import os
 import re
 import tempfile
 import time
 import urllib.parse
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from utils import http_client as requests
 requests.packages.urllib3.disable_warnings()
@@ -40,6 +43,58 @@ UPLOAD_CONFIG_PATH = "/aweme/v1/web/im/upload/config/v2"
 VOD_API_VERSION = "2020-11-19"
 DIRECT_UPLOAD_LIMIT = 3 * 1024 * 1024
 MAX_IM_FILE_SIZE = 10 * 1024 * 1024
+# MCP 图片内容会以 base64 放进工具结果；压缩后的私信图片通常远小于此，
+# 这里留 12MB 上限，避免超大视频/原图把客户端响应撑爆。
+MAX_INLINE_IMAGE_BYTES = 12 * 1024 * 1024
+
+
+def _detect_image_format(data: bytes) -> str:
+    """按 magic bytes 判断图片格式；解密后的私信资源也可能其实是视频。"""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:2] == b"BM":
+        return "bmp"
+    return ""
+
+
+def decode_im_image_bytes(data: bytes, skey: str = "") -> tuple[bytes, str]:
+    """解密/识别私信图片，返回 (图片字节, MCP format)。
+
+    PC IM 的 ``cipher_v2`` 图片是 AES-256-GCM：
+    ``key=skey``（32 字节 hex）、``iv=密文前 12 字节``、其余是 ciphertext+tag。
+    明文图片（部分移动端资源）直接按 magic bytes 返回。
+    """
+    if not data:
+        raise ValueError("图片内容为空")
+    fmt = _detect_image_format(data)
+    if fmt:
+        return data, fmt
+    if not skey:
+        raise ValueError("下载内容不是可识别图片，且没有提供 skey（可能是图片地址不是密文）")
+    try:
+        key = bytes.fromhex(skey)
+    except ValueError:
+        try:
+            key = base64.b64decode(skey)
+        except Exception as exc:
+            raise ValueError("skey 不是合法的 hex/base64") from exc
+    if len(key) != 32:
+        raise ValueError(f"skey 必须是 32 字节，当前 {len(key)} 字节")
+    if len(data) <= 12:
+        raise ValueError("密文长度不足（缺少 12 字节 IV）")
+    plain = AESGCM(key).decrypt(data[:12], data[12:], None)
+    fmt = _detect_image_format(plain)
+    if not fmt:
+        if plain[4:8] == b"ftyp":
+            raise ValueError("解密后是视频（aweType 2704），当前工具只返回图片")
+        raise ValueError("解密后不是支持的图片格式（jpeg/png/gif/webp/bmp）")
+    return plain, fmt
 
 
 def _first(value, default=None):
@@ -527,6 +582,42 @@ class DouyinIMMedia:
             auth, sts, node, process_action=action, user_id=user_id, proxies=proxies,
         )
         return DouyinIMMedia._image_content(item, data, gif=gif)
+
+    @staticmethod
+    def decode_im_image_bytes(data: bytes, skey: str = ""):
+        """解密/识别私信图片，返回 ``(bytes, format)``。"""
+        return decode_im_image_bytes(data, skey)
+
+    @staticmethod
+    def download_image(auth, url: str, skey: str = "", *, proxies=None):
+        """下载私信图片并按需解密，返回 ``(bytes, format)``。
+
+        ``url`` 来自 ``im_listen_events`` 的 type=27 事件；``skey`` 来自
+        content.resource_url.skey。没有 skey 时按明文图片处理。
+        """
+        if not url:
+            raise ValueError("图片 url 不能为空")
+        headers = HeaderBuilder().build(HeaderType.GET)
+        headers.set_referer(IM_REFERER)
+        kwargs = {
+            "headers": headers.get(),
+            "verify": False,
+            "timeout": 60,
+        }
+        if auth is not None:
+            kwargs["cookies"] = getattr(auth, "cookie", None)
+        if proxies:
+            kwargs["proxies"] = proxies
+        resp = requests.get(url, **kwargs)
+        if resp.status_code != 200:
+            raise RuntimeError(f"图片下载失败 HTTP {resp.status_code}")
+        data = resp.content
+        if len(data) > MAX_INLINE_IMAGE_BYTES:
+            raise ValueError(
+                f"图片 {len(data)} 字节超过内联上限 "
+                f"{MAX_INLINE_IMAGE_BYTES} 字节"
+            )
+        return decode_im_image_bytes(data, skey)
 
     @staticmethod
     def _video_cover(video, thumb=None):

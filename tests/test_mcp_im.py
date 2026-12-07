@@ -315,6 +315,67 @@ def test_empty_text_json_control_frame_is_ignored():
     assert captured == []
 
 
+def test_image_event_exposes_decrypt_fields():
+    from dy_apis.douyin_recv_msg import DouyinRecvMsg
+    from static import Live_pb2, Response_pb2
+
+    content = {
+        "resource_url": {
+            "origin_url_list": ["https://cdn.example/encrypted"],
+            "oid": "oid-1",
+            "skey": "ab" * 32,
+        },
+        "aweType": 2702,
+    }
+    response = Response_pb2.Response()
+    notify = response.body.new_message_notify
+    notify.message.conversation_id = "conversation-1"
+    notify.message.message_type = 27
+    notify.message.sender = 42
+    notify.message.content = json.dumps(content)
+    frame = Live_pb2.PushFrame(payloadType="pb", payload=response.SerializeToString())
+
+    captured: list[dict] = []
+    receiver = DouyinRecvMsg.__new__(DouyinRecvMsg)
+    receiver.on_event = captured.append
+    receiver.received = 0
+    receiver.on_message(None, frame.SerializeToString())
+
+    event = captured[0]
+    assert event["url"] == "https://cdn.example/encrypted"
+    assert event["skey"] == "ab" * 32
+    assert event["oid"] == "oid-1"
+    assert event["awe_type"] == 2702
+    assert event["encrypted"] is True
+    assert event["raw_content"] == content
+
+
+def test_decode_im_image_plain_and_cipher_v2():
+    import base64
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from dy_apis.douyin_im_media import DouyinIMMedia
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII="
+    )
+    plain, fmt = DouyinIMMedia.decode_im_image_bytes(png)
+    assert plain == png
+    assert fmt == "png"
+
+    key = bytes(range(32))
+    iv = bytes(range(12))
+    encrypted = iv + AESGCM(key).encrypt(iv, png, None)
+    decrypted, fmt = DouyinIMMedia.decode_im_image_bytes(encrypted, key.hex())
+    assert decrypted == png
+    assert fmt == "png"
+
+    with pytest.raises(ValueError):
+        DouyinIMMedia.decode_im_image_bytes(b"not-an-image")
+    with pytest.raises(ValueError):
+        DouyinIMMedia.decode_im_image_bytes(b"x" * 32, "")
+
+
 @pytest.mark.parametrize("wait_seconds", [0, 1])
 def test_events_clamps_wait_seconds(wait_seconds):
     manager, holder = make_manager()

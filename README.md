@@ -278,6 +278,7 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 |---|---|
 | `im_listen_status` | 看是否在连、连上没有、缓冲多少条、丢了多少、建连尝试次数/最近错误 |
 | `im_listen_events(after_seq, limit, wait_seconds)` | 增量取新消息；`wait_seconds` 长轮询最多 25s |
+| `im_download_image(url, skey, awe_type)` | 下载 type=27 私信图片；`cipher_v2` 自动 AES-256-GCM 解密，直接把图片返回客户端 |
 | `im_listen_start` / `im_listen_stop` | 手动启停（默认开机自动连，`MCP_IM_AUTOSTART=on`） |
 
 > 启动时建连要请求 `get_device_id`，开机 DNS/网络未就绪时可能失败。现在会在后台
@@ -291,6 +292,10 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 表情消息（type=5）额外带 `image_id / uri / package_id / display_name`，并把服务端原始
 content 放在 `raw_content`（含 `width / height / image_type / aweType` 等，转发或精确
 收藏时用）。
+
+图片消息（type=27）额外带 `oid / skey / awe_type / encrypted / raw_content`。
+PC IM 的 `cipher_v2` 图片是 AES-256-GCM 密文，直接下载 `url` 可能是加密二进制；
+把 `url` + `skey` 传给 `im_download_image` 即可解密并按 magic bytes 返回图片内容。
 
 > 群聊**现在可以收也可以发**：`im_conversations(conversation_type=2)` 拿群会话的
 > `conversation_id / conversation_short_id / ticket`，再用

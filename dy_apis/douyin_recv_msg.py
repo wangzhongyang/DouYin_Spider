@@ -58,6 +58,7 @@ class DouyinRecvMsg:
         self._opened = True
         self._ever_opened = True
         print("WebSocket connection open.")
+        logger.info("私信 WebSocket 已连接")
         self._start_heartbeat()
 
     def _start_heartbeat(self):
@@ -79,7 +80,9 @@ class DouyinRecvMsg:
                 )
                 try:
                     ws.send(frame.SerializeToString(), ABNF.OPCODE_BINARY)
-                except Exception:
+                    logger.debug("私信心跳已发送 seq={}", self._hb_seq)
+                except Exception as exc:
+                    logger.warning("私信心跳发送失败：{}", exc)
                     return  # 连接没了，交给 start() 的重连循环
 
         self._hb_thread = threading.Thread(target=loop, name="douyin-im-hb", daemon=True)
@@ -105,6 +108,7 @@ class DouyinRecvMsg:
         try:
             frame = Live_pb2.PushFrame()
             frame.ParseFromString(message)
+            logger.debug("私信帧 payloadType={!r} bytes={}", frame.payloadType, len(message))
             if frame.payloadType == 'pb':
                 response = Response_pb2.Response()
                 response.ParseFromString(frame.payload)
@@ -112,6 +116,11 @@ class DouyinRecvMsg:
                 message_obj = notify.message
                 sender = message_obj.sender
                 raw_content = message_obj.content
+                logger.info(
+                    "私信消息 type={} conversation_id={} content_len={}",
+                    message_obj.message_type, message_obj.conversation_id,
+                    len(raw_content or ''),
+                )
                 try:
                     content = json.loads(raw_content)
                 except (TypeError, ValueError):
@@ -179,8 +188,15 @@ class DouyinRecvMsg:
                         print('  voice109_raw_content=' + json.dumps(content, ensure_ascii=False, indent=2))
                     elif msg_type == 27:
                         resource = content.get('resource_url') or {}
-                        urls = resource.get('origin_url_list') or []
+                        urls = resource.get('origin_url_list') or resource.get('url_list') or []
                         event['url'] = urls[0] if urls else ''
+                        # PC IM 的 cipher_v2 图片在 content 里只带 oid/skey/md5；
+                        # 把解密所需字段和原始 content 一起透出，供 im_download_image 使用。
+                        event['oid'] = str(resource.get('oid') or '')
+                        event['skey'] = str(resource.get('skey') or '')
+                        event['awe_type'] = int(content.get('aweType') or 0)
+                        event['encrypted'] = bool(event['skey'])
+                        event['raw_content'] = content
                         print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】图片信息:{event["url"]}')
                     elif msg_type == 8:
                         event['item_id'] = str(content.get('itemId', ''))
@@ -215,6 +231,7 @@ class DouyinRecvMsg:
         print("\033[31m### error ###")
         print(error)
         print("### ===error=== ###\033[m")
+        logger.warning("私信 WebSocket 错误：{}", error)
         # 这里只记录。是否重连统一由 start() 的循环判断：以前只有在
         # ConnectionRefusedError / ConnectionClosedException 上打标记才重连，
         # 其它错误（包括服务端正常 close 帧，on_error 根本不触发）会让
@@ -226,6 +243,7 @@ class DouyinRecvMsg:
         print("\033[31m### closed ###")
         print(f"status_code: {close_status_code}, msg: {close_msg}")
         print("### ===closed=== ###\033[m")
+        logger.info("私信 WebSocket 关闭 code={} msg={}", close_status_code, close_msg)
 
     def stop(self):
         """外部主动停止：关掉当前连接并让 start() 的重连循环退出。"""
