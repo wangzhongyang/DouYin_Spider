@@ -191,7 +191,7 @@ class DouyinRecvMsg:
                         urls = resource.get('origin_url_list') or resource.get('url_list') or []
                         event['url'] = urls[0] if urls else ''
                         # PC IM 的 cipher_v2 图片在 content 里只带 oid/skey/md5；
-                        # 把解密所需字段和原始 content 一起透出，供 im_download_image 使用。
+                        # 把解密所需字段和原始 content 一起透出，供客户端自行解密。
                         event['oid'] = str(resource.get('oid') or '')
                         event['skey'] = str(resource.get('skey') or '')
                         event['awe_type'] = int(content.get('aweType') or 0)

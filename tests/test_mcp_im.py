@@ -350,32 +350,6 @@ def test_image_event_exposes_decrypt_fields():
     assert event["raw_content"] == content
 
 
-def test_decode_im_image_plain_and_cipher_v2():
-    import base64
-
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from dy_apis.douyin_im_media import DouyinIMMedia
-
-    png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl9sAAAAASUVORK5CYII="
-    )
-    plain, fmt = DouyinIMMedia.decode_im_image_bytes(png)
-    assert plain == png
-    assert fmt == "png"
-
-    key = bytes(range(32))
-    iv = bytes(range(12))
-    encrypted = iv + AESGCM(key).encrypt(iv, png, None)
-    decrypted, fmt = DouyinIMMedia.decode_im_image_bytes(encrypted, key.hex())
-    assert decrypted == png
-    assert fmt == "png"
-
-    with pytest.raises(ValueError):
-        DouyinIMMedia.decode_im_image_bytes(b"not-an-image")
-    with pytest.raises(ValueError):
-        DouyinIMMedia.decode_im_image_bytes(b"x" * 32, "")
-
-
 @pytest.mark.parametrize("wait_seconds", [0, 1])
 def test_events_clamps_wait_seconds(wait_seconds):
     manager, holder = make_manager()

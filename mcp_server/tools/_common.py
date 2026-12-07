@@ -22,7 +22,6 @@ from typing import Any, Callable
 
 import anyio
 from mcp.server.auth.middleware.auth_context import get_access_token
-from mcp.server.fastmcp import Image as FastMCPImage
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
@@ -250,10 +249,6 @@ def make_callable(spec: ToolSpec, config: MCPConfig, limiter: WriteRateLimiter) 
             raise
         except Exception as exc:  # 统一成 MCP 的 isError，而不是 500 堆栈
             raise ToolError(_sanitize_error(exc)) from exc
-        # 图片工具返回 FastMCP Image，直接交给 SDK 转 ImageContent；
-        # json_safe 会把它当普通对象字符串化。
-        if isinstance(result, FastMCPImage):
-            return result
         return json_safe(result)
 
     return wrapper

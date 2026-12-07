@@ -18,14 +18,8 @@ conversation_id / conversation_short_id、消息序号、文本或媒体 URL。
 """
 from __future__ import annotations
 
-from typing import Any
-
-from mcp.server.fastmcp import Image as MCPImage
-
-from dy_apis.douyin_im_media import DouyinIMMedia
-
 from ..im_manager import get_manager
-from ._common import douyin_auth, read_tool
+from ._common import read_tool
 
 
 @read_tool
@@ -60,21 +54,6 @@ def im_listen_events(after_seq: int = 0, limit: int = 50, wait_seconds: int = 0)
         wait_seconds: 没有新消息时最多等几秒（长轮询，0 表示立刻返回，上限 25）。
     """
     return get_manager().events(after_seq=after_seq, limit=limit, wait_seconds=wait_seconds)
-
-
-@read_tool
-def im_download_image(url: str, skey: str = "", awe_type: int = 0) -> MCPImage:
-    """下载并解密一条 type=27 私信图片，直接把图片内容返回给客户端。
-
-    ``url`` 取 ``im_listen_events`` 事件里的 ``url``；
-    ``skey`` 取事件里的 ``skey``（或 ``raw_content.resource_url.skey``）。
-    没有 ``skey`` 时按明文图片处理；PC IM 的 ``cipher_v2`` 图片需要 ``skey``。
-    ``aweType=2704`` 可能是视频，当前工具只返回图片。
-    """
-    if int(awe_type or 0) == 2704:
-        raise ValueError("aweType=2704 可能是视频，当前工具只返回图片")
-    data, fmt = DouyinIMMedia.download_image(douyin_auth(), url, skey)
-    return MCPImage(data=data, format=fmt)
 
 
 @read_tool
