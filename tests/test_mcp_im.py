@@ -301,6 +301,20 @@ def test_malformed_message_content_does_not_break_callback(msg_type, content):
         assert captured[0]["read_index"] == 0
 
 
+def test_empty_text_json_control_frame_is_ignored():
+    """服务端会发空 text/json 控制帧，不能当 JSON 解析失败打 WARNING。"""
+    from dy_apis.douyin_recv_msg import DouyinRecvMsg
+    from static import Live_pb2
+
+    frame = Live_pb2.PushFrame(payloadType="text/json", payload=b"")
+    captured: list[dict] = []
+    receiver = DouyinRecvMsg.__new__(DouyinRecvMsg)
+    receiver.on_event = captured.append
+    receiver.received = 0
+    receiver.on_message(None, frame.SerializeToString())
+    assert captured == []
+
+
 @pytest.mark.parametrize("wait_seconds", [0, 1])
 def test_events_clamps_wait_seconds(wait_seconds):
     manager, holder = make_manager()

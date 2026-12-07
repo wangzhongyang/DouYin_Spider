@@ -197,12 +197,16 @@ class DouyinRecvMsg:
                     event['parse_error'] = f'{type(exc).__name__}: {exc}'
                 self._emit(event)
             elif frame.payloadType == 'text/json':
+                # 服务端会发空的 text/json 控制帧，空内容不是错误，直接忽略。
+                raw = frame.payload or b''
+                if not raw.strip():
+                    return
                 try:
-                    print(json.loads(frame.payload))
+                    print(json.loads(raw))
                 except (TypeError, ValueError) as exc:
                     logger.warning(
                         "私信 text/json 帧不是 JSON：{} raw={!r}",
-                        exc, (frame.payload or '')[:200],
+                        exc, raw[:200],
                     )
         except Exception as exc:  # 帧本身损坏时只丢这一条
             logger.warning("私信帧解析失败 {}: {}", type(exc).__name__, exc)
