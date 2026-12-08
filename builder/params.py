@@ -4,8 +4,11 @@ from utils.dy_util import generate_webid, generate_msToken, splice_url, generate
 
 
 class Params:
-    def __init__(self, params: dict[str, str] = {}):
-        self.params = params
+    def __init__(self, params: dict[str, str] | None = None):
+        # 默认参数只求值一次：写成 ``{}`` 会让所有 Params 实例共享同一个 dict，
+        # 上一个接口 add 的参数会泄漏到下一个接口（实测 feed 请求会带上
+        # 其它接口的 publish_video_strategy_type）。这里必须拷贝。
+        self.params = dict(params or {})
 
     def with_platform(self, round_trip_time='0', auth=None, url="",
                       uifid=True, verify_fp=True,
