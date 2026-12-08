@@ -232,6 +232,9 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 - 私信发送日志会带 `server_message_id`、`trace_id`、`build/auth_type`；如果接口
   返回 `message=OK` 但回执 `status_code≠0`（例如 7911），会打 ERROR 并返回
   `ok=false`，不再把“已提交”伪装成“已送达”
+- 每次工具调用会打一条 `tool_call name=... category=... ok=... ms=... client=...`
+  （不含参数内容），用 `python -m mcp_server.tool_usage` 可按分类/工具汇总调用次数、
+  失败率、平均/P95 耗时和未调用工具；旧日志只有 `CallToolRequest` 总数，无法按工具归因
 
 #### 对外端点
 

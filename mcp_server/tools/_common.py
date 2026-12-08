@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import anyio
+from loguru import logger
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -235,21 +236,56 @@ def require_scope(scope: str) -> None:
         raise ToolError(f"当前令牌缺少 scope：{scope}")
 
 
+def _log_tool_call(name: str, category: str, ok: bool, started: float,
+                   error: str = "") -> None:
+    """每次工具调用打一行结构化日志，供 ``mcp_server.tool_usage`` 统计。
+
+    不记录参数内容（评论正文、私信内容、cookie 等都不落日志），只记工具名、
+    分类、耗时、成功/失败和 OAuth client_id。
+    """
+    try:
+        token = get_access_token()
+        client = getattr(token, "client_id", "") or ""
+    except Exception:  # 不在请求上下文时 get_access_token 会抛 LookupError
+        client = ""
+    ms = int((time.perf_counter() - started) * 1000)
+    if ok:
+        logger.info(
+            "tool_call name={} category={} ok=1 ms={} client={}",
+            name, category, ms, client,
+        )
+    else:
+        logger.warning(
+            "tool_call name={} category={} ok=0 ms={} client={} error={}",
+            name, category, ms, client, (error or "")[:200],
+        )
+
+
 def make_callable(spec: ToolSpec, config: MCPConfig, limiter: WriteRateLimiter) -> Callable[..., Any]:
     """把同步工具包成 async：鉴权/限流在事件循环里做，抖音调用丢线程池。"""
+    category = spec.fn.__module__.rsplit(".", 1)[-1]
 
     @functools.wraps(spec.fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        _check_scope(spec)
-        if not spec.read_only:
-            limiter.check()
+        started = time.perf_counter()
+        ok = False
+        error = ""
         try:
+            _check_scope(spec)
+            if not spec.read_only:
+                limiter.check()
             result = await anyio.to_thread.run_sync(lambda: spec.fn(*args, **kwargs))
-        except ToolError:
+            result = json_safe(result)
+            ok = True
+            return result
+        except ToolError as exc:
+            error = _sanitize_error(exc)
             raise
         except Exception as exc:  # 统一成 MCP 的 isError，而不是 500 堆栈
-            raise ToolError(_sanitize_error(exc)) from exc
-        return json_safe(result)
+            error = _sanitize_error(exc)
+            raise ToolError(error) from exc
+        finally:
+            _log_tool_call(spec.name, category, ok, started, error)
 
     return wrapper
 
