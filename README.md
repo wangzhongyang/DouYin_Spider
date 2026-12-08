@@ -289,7 +289,8 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 
 > `POST https://mcs.zijieapi.com/list?aid=6383&sdk_version=5.1.24_dy` 是字节的通用
 > 埋点通道（`hover_progress` / `prf_task_data_size` / 弹幕等），**不是**播放/去重
-> 信号，不需要为了推荐去重去调它。
+> 信号，不需要为了推荐去重去调它。字段、body 结构和抓包失败情况见
+> [docs/mcs-zijieapi-list.md](docs/mcs-zijieapi-list.md)。
 
 #### 私信接收（WebSocket 推送）
 
