@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dy_apis.douyin_api import DouyinAPI
 
-from ._common import douyin_auth, write_tool
+from ._common import _sanitize_error, douyin_auth, write_tool
 
 
 @write_tool
@@ -81,3 +81,67 @@ def remove_collect(aweme_id: str, collect_name: str, collect_id: str) -> dict:
         collect_id: 收藏夹 ID。
     """
     return DouyinAPI.remove_collect_aweme(douyin_auth(), aweme_id, collect_name, collect_id)
+
+
+@write_tool
+def feed_report_watch(
+    aweme_id: str,
+    author_id: str = "",
+    pre_item_id: str = "",
+    aweme_type: int = 0,
+    play: bool = True,
+    history: bool = True,
+    impression: bool = True,
+) -> dict:
+    """上报“这条推荐视频已经刷到/播放”，让推荐流知道你看过了。
+
+    PC Web 每切换一条视频会同时发三个请求，这里按同样的顺序上报：
+    曝光（homepage/impression）→ 播放量 +1（aweme/stats, play_delta=1）
+    → 观看历史（history/write）。只调 feed 不调这个工具时，抖音侧没有
+    “已看过”信号，隔一段时间可能再次推荐同一条视频。
+
+    Args:
+        aweme_id: feed 返回的 ``aweme_list[].aweme_id``。
+        author_id: 作者的 uid（``aweme_list[].author.uid``）；不传会再查一次作品详情。
+        pre_item_id: 上一条视频的 aweme_id（可选，用于历史记录顺序）。
+        aweme_type: 作品类型，视频为 0。
+        play: 是否上报播放量 +1。
+        history: 是否写入观看历史。
+        impression: 是否上报曝光。
+    """
+    auth = douyin_auth()
+    aweme_id = str(aweme_id)
+    author_id = str(author_id or "")
+    if history and not author_id:
+        detail = DouyinAPI.get_work_info(
+            auth, f"https://www.douyin.com/video/{aweme_id}",
+        )
+        aweme = (detail or {}).get("aweme_detail") or {}
+        author = aweme.get("author") or {}
+        author_id = str(author.get("uid") or aweme.get("author_user_id") or "")
+        aweme_type = int(aweme.get("aweme_type") or aweme_type)
+        if not author_id:
+            raise ValueError("拿不到作者 uid，请显式传 author_id")
+    result: dict = {"aweme_id": aweme_id, "author_id": author_id, "ok": True}
+
+    def run(name: str, fn) -> None:
+        """单个上报失败不影响另外两个，结果里保留各自的状态/错误。"""
+        try:
+            result[name] = fn()
+        except Exception as exc:
+            result[name] = {"error": _sanitize_error(exc)}
+        value = result[name] if isinstance(result[name], dict) else {}
+        if "error" in value or value.get("status_code") != 0:
+            result["ok"] = False
+
+    if impression:
+        run("impression", lambda: DouyinAPI.report_homepage_impression(auth, aweme_id))
+    if play:
+        run("play", lambda: DouyinAPI.report_aweme_play(
+            auth, aweme_id, aweme_type=aweme_type,
+        ))
+    if history:
+        run("history", lambda: DouyinAPI.report_aweme_history(
+            auth, aweme_id, author_id, pre_item_id=pre_item_id,
+        ))
+    return result

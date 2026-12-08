@@ -878,3 +878,193 @@ def test_feed_accepts_explicit_pull_type_and_tag(monkeypatch):
     params = captured["params"]
     assert params["pull_type"] == "8"  # 显式值优先，不被 refresh_index 覆盖
     assert params["tag_id"] == "3002036"
+
+
+# ── 推荐流上报（曝光 / 播放 / 观看历史） ───────────────────────
+def _feed_report_capture(monkeypatch):
+    from types import SimpleNamespace
+
+    import builder.header as header_mod
+
+    captured: list[dict] = []
+
+    class FakeResponse:
+        status_code = 200
+        text = '{"status_code":0}'
+        headers: dict = {}
+
+        def json(self):
+            return {"status_code": 0}
+
+    def fake_post(url, **kwargs):
+        captured.append({"url": url, **kwargs})
+        return FakeResponse()
+
+    monkeypatch.setattr("dy_apis.douyin_api.requests.post", fake_post)
+    # with_csrf 正常会发 HEAD 换 token；测试里固定成浏览器实录的 DOWNGRADE
+    monkeypatch.setattr(header_mod, "generate_csrf_token", lambda *a, **k: ("DOWNGRADE", None))
+    auth = SimpleNamespace(
+        cookie={"UIFID": "u", "s_v_web_id": "fp"},
+        webid="w", msToken="ms", cookie_str="sessionid=x",
+    )
+    return auth, captured
+
+
+def test_report_aweme_play_posts_browser_body(monkeypatch):
+    auth, captured = _feed_report_capture(monkeypatch)
+    DouyinAPI.report_aweme_play(auth, "123", aweme_type=0)
+    req = captured[0]
+    assert req["url"].endswith("/aweme/v2/web/aweme/stats/")
+    assert list(req["data"].items()) == [
+        ("aweme_type", "0"), ("item_id", "123"),
+        ("play_delta", "1"), ("source", "0"),
+    ]
+    assert "a_bogus" in req["params"]
+    # 浏览器这三个上报接口都不带 msToken
+    assert "msToken" not in req["params"]
+    assert req["headers"]["x-secsdk-csrf-token"] == "DOWNGRADE"
+
+
+def test_report_aweme_history_keeps_field_order(monkeypatch):
+    auth, captured = _feed_report_capture(monkeypatch)
+    DouyinAPI.report_aweme_history(auth, "123", "9", pre_item_id="122")
+    assert captured[0]["url"].endswith("/aweme/v1/web/history/write/")
+    assert list(captured[0]["data"].items()) == [
+        ("author_id", "9"), ("aweme_id", "123"),
+        ("pre_item_id", "122"), ("pre_item_seen", "0"),
+    ]
+    # 第一条没有 pre_item_id 时，后两个字段都不发
+    DouyinAPI.report_aweme_history(auth, "124", "9")
+    assert list(captured[1]["data"].items()) == [
+        ("author_id", "9"), ("aweme_id", "124"),
+    ]
+
+
+def test_report_homepage_impression_accepts_list(monkeypatch):
+    auth, captured = _feed_report_capture(monkeypatch)
+    DouyinAPI.report_homepage_impression(auth, ["1", "2"])
+    req = captured[0]
+    assert req["url"].endswith("/aweme/v1/web/homepage/impression/")
+    assert req["params"]["aweme_ids"] == "1,2"
+    assert req["params"]["point_block"] == "1"
+    assert "data" not in req  # 曝光上报 body 为空
+
+
+def test_report_aweme_play_empty_200_is_not_risk(monkeypatch):
+    """长视频的 stats 浏览器同样收到 200 + 空 body，不能当成签名/风控错误。"""
+    from types import SimpleNamespace
+
+    import builder.header as header_mod
+
+    class EmptyResponse:
+        status_code = 200
+        text = ""
+        headers: dict = {}
+
+        def json(self):  # 不应该走到解析
+            raise AssertionError("empty body should not be parsed")
+
+    monkeypatch.setattr(
+        "dy_apis.douyin_api.requests.post", lambda *a, **k: EmptyResponse(),
+    )
+    monkeypatch.setattr(header_mod, "generate_csrf_token", lambda *a, **k: ("DOWNGRADE", None))
+    auth = SimpleNamespace(
+        cookie={"UIFID": "u", "s_v_web_id": "fp"}, webid="w", cookie_str="x",
+    )
+    assert DouyinAPI.report_aweme_play(auth, "123") == {
+        "status_code": 0, "empty_response": True,
+    }
+
+
+def test_feed_report_watch_calls_three_reports(monkeypatch):
+    from mcp_server.tools import interactions as it
+
+    calls: dict[str, dict] = {}
+
+    def fake_play(auth, aweme_id, **kwargs):
+        calls["play"] = {"aweme_id": aweme_id, **kwargs}
+        return {"status_code": 0}
+
+    def fake_history(auth, aweme_id, author_id, **kwargs):
+        calls["history"] = {"aweme_id": aweme_id, "author_id": author_id, **kwargs}
+        return {"status_code": 0}
+
+    def fake_impression(auth, aweme_id):
+        calls["impression"] = {"aweme_id": aweme_id}
+        return {"status_code": 0}
+
+    monkeypatch.setattr(it, "douyin_auth", lambda: object())
+    monkeypatch.setattr(DouyinAPI, "report_aweme_play", staticmethod(fake_play))
+    monkeypatch.setattr(DouyinAPI, "report_aweme_history", staticmethod(fake_history))
+    monkeypatch.setattr(DouyinAPI, "report_homepage_impression", staticmethod(fake_impression))
+
+    result = it.feed_report_watch(
+        "123", author_id="9", pre_item_id="122", aweme_type=0,
+    )
+    assert result["ok"] is True
+    assert calls["play"] == {"aweme_id": "123", "aweme_type": 0}
+    assert calls["history"] == {
+        "aweme_id": "123", "author_id": "9", "pre_item_id": "122",
+    }
+    assert calls["impression"] == {"aweme_id": "123"}
+
+
+def test_feed_report_watch_resolves_author_and_honours_flags(monkeypatch):
+    from mcp_server.tools import interactions as it
+
+    calls: list[str] = []
+    detail_urls: list[str] = []
+
+    def fake_detail(auth, url):
+        detail_urls.append(url)
+        return {"aweme_detail": {"aweme_type": 0, "author": {"uid": "9"}}}
+
+    def fake_history(auth, aweme_id, author_id, **kwargs):
+        calls.append(f"history:{author_id}")
+        return {"status_code": 0}
+
+    def fake_impression(auth, aweme_id):
+        calls.append("impression")
+        return {"status_code": 7}
+
+    monkeypatch.setattr(it, "douyin_auth", lambda: object())
+    monkeypatch.setattr(DouyinAPI, "get_work_info", staticmethod(fake_detail))
+    monkeypatch.setattr(DouyinAPI, "report_aweme_history", staticmethod(fake_history))
+    monkeypatch.setattr(DouyinAPI, "report_homepage_impression", staticmethod(fake_impression))
+
+    result = it.feed_report_watch("123", play=False)
+    assert detail_urls == ["https://www.douyin.com/video/123"]
+    assert calls == ["impression", "history:9"]
+    assert result["ok"] is False  # impression status_code=7
+    assert "play" not in result
+    assert result["author_id"] == "9"
+
+
+def test_feed_report_watch_keeps_going_after_failure(monkeypatch):
+    from mcp_server.tools import interactions as it
+
+    calls: list[str] = []
+
+    def boom(*args, **kwargs):
+        calls.append("play")
+        raise RuntimeError("boom")
+
+    def fake_history(*args, **kwargs):
+        calls.append("history")
+        return {"status_code": 0}
+
+    def fake_impression(*args, **kwargs):
+        calls.append("impression")
+        return {"status_code": 0}
+
+    monkeypatch.setattr(it, "douyin_auth", lambda: object())
+    monkeypatch.setattr(DouyinAPI, "report_aweme_play", staticmethod(boom))
+    monkeypatch.setattr(DouyinAPI, "report_aweme_history", staticmethod(fake_history))
+    monkeypatch.setattr(DouyinAPI, "report_homepage_impression", staticmethod(fake_impression))
+
+    result = it.feed_report_watch("123", author_id="9")
+    assert calls == ["impression", "play", "history"]
+    assert result["ok"] is False
+    assert result["play"]["error"] == "RuntimeError: boom"
+    assert result["history"]["status_code"] == 0
+

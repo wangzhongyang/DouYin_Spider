@@ -1691,6 +1691,107 @@ class DouyinAPI:
         return resp.json()
 
     @staticmethod
+    def _feed_report_params(auth, refer='https://www.douyin.com/?recommend=1'):
+        """推荐流上报接口的公共 query。
+
+        与 ``get_feed`` 同一组基础参数，但**不带 msToken**：浏览器实录里
+        ``aweme/stats`` / ``history/write`` / ``homepage/impression`` 都没有它。
+        """
+        params = Params()
+        params.with_platform(round_trip_time='0')
+        params.with_web_id(auth, refer)
+        params.with_uifid(auth)
+        params.with_verify_fp(auth)
+        return params
+
+    @staticmethod
+    def _feed_report_headers(auth, refer='https://www.douyin.com/?recommend=1'):
+        headers = HeaderBuilder().build(HeaderType.FORM)
+        headers.set_referer(refer)
+        headers.with_csrf(auth.cookie_str)
+        headers.set_header('origin', DouyinAPI.douyin_url)
+        return headers
+
+    @staticmethod
+    def report_aweme_play(auth, aweme_id, aweme_type=0, play_delta=1,
+                          source=0, **kwargs):
+        """上报一次播放（PC Web ``POST /aweme/v2/web/aweme/stats/``）。
+
+        浏览器在视频切换成当前项时就会发一条 ``play_delta=1``，不等待真正播完；
+        推荐服务据此判断“这条已经刷过/看过”。只调 ``tab/feed`` 不会产生这个信号。
+        """
+        api = '/aweme/v2/web/aweme/stats/'
+        refer = 'https://www.douyin.com/?recommend=1'
+        data = {
+            'aweme_type': str(int(aweme_type)),
+            'item_id': str(aweme_id),
+            'play_delta': str(int(play_delta)),
+            'source': str(int(source)),
+        }
+        params = DouyinAPI._feed_report_params(auth, refer)
+        params.with_a_bogus(data)
+        resp = requests.post(
+            f'{DouyinAPI.douyin_url}{api}',
+            headers=DouyinAPI._feed_report_headers(auth, refer).get(),
+            params=params.get(), cookies=auth.cookie, data=data, verify=False,
+        )
+        # 部分视频（实测 20 分钟长视频）浏览器同样只收到 200 + 空 body，
+        # 这是正常结果，不是签名错误；其它上报接口的空响应仍按风控处理。
+        if resp.status_code == 200 and not (resp.text or "").strip():
+            return {"status_code": 0, "empty_response": True}
+        check_risk_response(resp)
+        return resp.json()
+
+    @staticmethod
+    def report_aweme_history(auth, aweme_id, author_id, pre_item_id='',
+                             pre_item_seen=0, **kwargs):
+        """写入观看历史（PC Web ``POST /aweme/v1/web/history/write/``）。
+
+        body 字段顺序照浏览器实录：``author_id, aweme_id, pre_item_id,
+        pre_item_seen``；第一条没有 ``pre_item_id`` 时后两个字段都不发。
+        """
+        api = '/aweme/v1/web/history/write/'
+        refer = 'https://www.douyin.com/?recommend=1'
+        data = {'author_id': str(author_id), 'aweme_id': str(aweme_id)}
+        if pre_item_id:
+            data['pre_item_id'] = str(pre_item_id)
+            data['pre_item_seen'] = str(int(pre_item_seen))
+        params = DouyinAPI._feed_report_params(auth, refer)
+        params.with_a_bogus(data)
+        resp = requests.post(
+            f'{DouyinAPI.douyin_url}{api}',
+            headers=DouyinAPI._feed_report_headers(auth, refer).get(),
+            params=params.get(), cookies=auth.cookie, data=data, verify=False,
+        )
+        check_risk_response(resp)
+        return resp.json()
+
+    @staticmethod
+    def report_homepage_impression(auth, aweme_ids, point_block=1, **kwargs):
+        """上报首页曝光（PC Web ``POST /aweme/v1/web/homepage/impression/``）。
+
+        ``aweme_ids`` 可以是单个 id、逗号分隔字符串或 id 列表；浏览器每切换
+        一条视频发一次，一次一个 id。body 为空，参数都在 query。
+        """
+        api = '/aweme/v1/web/homepage/impression/'
+        refer = 'https://www.douyin.com/?recommend=1'
+        if isinstance(aweme_ids, (list, tuple, set)):
+            ids = ','.join(str(i) for i in aweme_ids)
+        else:
+            ids = str(aweme_ids)
+        params = DouyinAPI._feed_report_params(auth, refer)
+        params.add_param('aweme_ids', ids)
+        params.add_param('point_block', str(int(point_block)))
+        params.with_a_bogus()
+        resp = requests.post(
+            f'{DouyinAPI.douyin_url}{api}',
+            headers=DouyinAPI._feed_report_headers(auth, refer).get(),
+            params=params.get(), cookies=auth.cookie, verify=False,
+        )
+        check_risk_response(resp)
+        return resp.json()
+
+    @staticmethod
     def _get_live_rank(auth, api: str, room_id: str, endpoint_params,
                        web_rid: str = '', enter_from: str = 'web_live', **kwargs):
         """请求直播间榜单接口，并保持 query 字段顺序与 PC Web 实录一致。"""

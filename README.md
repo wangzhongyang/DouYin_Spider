@@ -269,6 +269,25 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 不做 DCR 的客户端可以预注册：`.env` 里填 `MCP_CLIENT_ID` / `MCP_CLIENT_SECRET` /
 `MCP_CLIENT_REDIRECT_URIS`（逗号分隔）。
 
+#### 推荐流与“已刷过”上报
+
+`feed` 只拉推荐流，**不会**让抖音知道这条视频已经展示/播放过。PC 浏览器每切换一条
+视频会额外发三个请求，MCP 侧对应 `feed_report_watch(aweme_id, author_id)`：
+
+| 上报 | 浏览器接口 | 说明 |
+|---|---|---|
+| 曝光 | `POST /aweme/v1/web/homepage/impression/` | `aweme_ids` + `point_block=1`，body 为空 |
+| 播放 | `POST /aweme/v2/web/aweme/stats/` | `aweme_type=0&item_id=...&play_delta=1&source=0` |
+| 观看历史 | `POST /aweme/v1/web/history/write/` | `author_id / aweme_id / pre_item_id / pre_item_seen` |
+
+`author_id` 取 `feed` 返回的 `aweme_list[].author.uid`；不传会再查一次作品详情。
+只调 `feed` 不调 `feed_report_watch` 时，抖音侧没有“已看过”信号，隔一段时间可能
+再次推荐同一条视频。
+
+> `POST https://mcs.zijieapi.com/list?aid=6383&sdk_version=5.1.24_dy` 是字节的通用
+> 埋点通道（`hover_progress` / `prf_task_data_size` / 弹幕等），**不是**播放/去重
+> 信号，不需要为了推荐去重去调它。
+
 #### 私信接收（WebSocket 推送）
 
 抖音**没有私信历史接口**，能拿到的只有 WebSocket 推送。所以 MCP 侧是一套
