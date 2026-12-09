@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import time
@@ -105,6 +106,33 @@ from utils.dy_util import splice_url, generate_a_bogus, generate_msToken, trans_
 
 # a_bogus 签名里内嵌 (aid, page_id)，按子域取值，走 live 域的接口必须显式指定
 LIVE_HOST = 'live.douyin.com'
+
+# 评论翻页之间的等待秒数。浏览器滚动加载评论约 1.3s 一次；连续无间隔翻页
+# 会触发抖音评论接口限流（2026-12-09 实测：当天 247 次 work_comments 后，
+# /aweme/v1/web/comment/list/ 开始返回 200 + 空 body，浏览器页面也显示
+# “服务异常，刷新拉取数据”）。用 DY_COMMENT_PAGE_DELAY 可覆盖，0 仅用于测试。
+COMMENT_PAGE_DELAY = float(os.getenv("DY_COMMENT_PAGE_DELAY", "1.0"))
+
+
+def _comment_page_pause():
+    if COMMENT_PAGE_DELAY > 0:
+        time.sleep(COMMENT_PAGE_DELAY)
+
+
+def _next_comment_cursor(res_json: dict, current: str) -> str | None:
+    """返回下一页 cursor；has_more 不为 1 时返回 None。
+
+    cursor 缺失或没有推进时直接报错，避免把同一页反复请求到限流。
+    """
+    if res_json.get("has_more") != 1:
+        return None
+    cursor = res_json.get("cursor")
+    if cursor is None:
+        raise RuntimeError("评论分页响应缺少 cursor（has_more=1），无法继续翻页")
+    cursor = str(cursor)
+    if cursor == str(current):
+        raise RuntimeError(f"评论分页 cursor 未推进（{cursor}），停止以避免重复请求")
+    return cursor
 
 
 class LivePKAPIError(RuntimeError):
@@ -357,7 +385,7 @@ class DouyinAPI:
     @staticmethod
     def get_work_out_comment(auth, url: str, cursor: str = '0', **kwargs) -> dict:
         """
-        获取作品的全部一级评论.
+        获取作品的一页一级评论（固定每页 5 条）.
         :param auth: DouyinAuth object.
         :param url: 作品URL.
         :param cursor: 评论游标.
@@ -397,24 +425,36 @@ class DouyinAPI:
         return resp_json
 
     @staticmethod
-    def get_work_all_out_comment(auth, url: str, **kwargs) -> list:
+    def get_work_all_out_comment(auth, url: str, limit: int | None = None, **kwargs) -> list:
         """
-        获取作品全部一级评论.
+        获取作品一级评论，最多 limit 条（None 表示翻到 has_more=0）.
         :param auth: DouyinAuth object.
         :param url: 作品URL.
-        :return:
+        :param limit: 最多返回多少条一级评论；达到后立即停止翻页.
+        :return: 一级评论列表.
         """
         cursor = "0"
         comment_list = []
+        limit = max(1, int(limit)) if limit is not None else None
         while True:
             res_json = DouyinAPI.get_work_out_comment(auth, url, cursor)
-            comments = res_json["comments"]
-            cursor = str(res_json["cursor"])
-            if comments is None or len(comments) == 0:
+            comments = res_json.get("comments")
+            if comments is None:
+                comments = []
+            if not isinstance(comments, list):
+                raise RuntimeError(
+                    f"评论列表响应缺少 comments：status_code={res_json.get('status_code')}"
+                )
+            if not comments:
                 break
             comment_list.extend(comments)
-            if res_json["has_more"] != 1:
+            if limit is not None and len(comment_list) >= limit:
+                return comment_list[:limit]
+            next_cursor = _next_comment_cursor(res_json, cursor)
+            if next_cursor is None:
                 break
+            cursor = next_cursor
+            _comment_page_pause()
         return comment_list
 
     @staticmethod
@@ -461,39 +501,56 @@ class DouyinAPI:
         return resp_json
 
     @staticmethod
-    def get_work_all_inner_comment(auth, comment: dict, **kwargs) -> list:
+    def get_work_all_inner_comment(auth, comment: dict, limit: int | None = None, **kwargs) -> list:
         """
-        获取作品评论的全部二级评论.
+        获取某条一级评论的二级回复，最多 limit 条（None 表示翻到 has_more=0）.
         :param auth: DouyinAuth object.
         :param comment: 一级评论信息.
+        :param limit: 最多返回多少条二级回复；达到后立即停止翻页.
         :return: 二级评论列表.
         """
         cursor = "0"
         count = '5'
         comment_list = []
+        limit = max(1, int(limit)) if limit is not None else None
         while True:
             res_json = DouyinAPI.get_work_inner_comment(auth, comment, cursor, count)
-            comments = res_json["comments"]
-            cursor = str(res_json["cursor"])
-            if type(comments) is list and len(comments) > 0:
+            comments = res_json.get("comments")
+            if comments is None:
+                comments = []
+            if not isinstance(comments, list):
+                raise RuntimeError(
+                    f"评论回复响应缺少 comments：status_code={res_json.get('status_code')}"
+                )
+            if comments:
                 comment_list.extend(comments)
-            if res_json["has_more"] != 1:
+                if limit is not None and len(comment_list) >= limit:
+                    return comment_list[:limit]
+            next_cursor = _next_comment_cursor(res_json, cursor)
+            if next_cursor is None:
                 break
+            cursor = next_cursor
+            _comment_page_pause()
         return comment_list
 
     @staticmethod
-    def get_work_all_comment(auth, url: str, **kwargs):
+    def get_work_all_comment(auth, url: str, limit: int | None = None,
+                             reply_limit: int | None = None, **kwargs):
         """
-        获取作品全部评论.
-        :param auth: DouyinAuth object.
-        :param url: 作品URL.
-        :return: 全部评论列表.
+        获取作品评论；limit 控制一级评论数量，reply_limit 控制每条评论的回复数量.
+
+        ``reply_limit=0`` 表示不抓回复，``None`` 表示抓完该条评论的全部回复。
         """
-        out_comment_list = DouyinAPI.get_work_all_out_comment(auth, url)
+        out_comment_list = DouyinAPI.get_work_all_out_comment(auth, url, limit=limit)
+        reply_limit = max(0, int(reply_limit)) if reply_limit is not None else None
         for comment in out_comment_list:
             comment['reply_comment'] = []
-            if comment['reply_comment_total'] > 0:
-                inner_comment_list = DouyinAPI.get_work_all_inner_comment(auth, comment)
+            if reply_limit == 0:
+                continue
+            if comment.get('reply_comment_total', 0) > 0:
+                inner_comment_list = DouyinAPI.get_work_all_inner_comment(
+                    auth, comment, limit=reply_limit
+                )
                 comment['reply_comment'] = inner_comment_list
         return out_comment_list
 

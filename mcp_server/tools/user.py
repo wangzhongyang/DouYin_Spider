@@ -145,20 +145,26 @@ def work_info(url: str) -> dict:
 
 
 @read_tool
-def work_comments(url: str, limit: int = 50, with_replies: bool = True) -> dict:
+def work_comments(url: str, limit: int = 50, with_replies: bool = True,
+                  reply_limit: int = 50) -> dict:
     """获取作品的评论区（可选是否带上每条评论下的多级回复）。
 
     Args:
         url: 作品链接。
-        limit: 最多返回多少条一级评论，默认 50，上限 200。
+        limit: 最多返回多少条一级评论，默认 50，上限 200。达到上限后不再翻页。
         with_replies: True 时把每条评论的子回复也抓下来（更慢、请求更多）。
+        reply_limit: 每条一级评论最多抓多少条二级回复，默认 50，上限 200；
+            0 表示不抓回复。要抓某条评论的全部回复用 comment_replies。
     """
     auth = douyin_auth()
-    limit = max(1, min(limit, MAX_LIMIT))
+    limit = max(1, min(int(limit), MAX_LIMIT))
+    reply_limit = max(0, min(int(reply_limit), MAX_LIMIT))
     if with_replies:
-        items = DouyinAPI.get_work_all_comment(auth, url)
+        items = DouyinAPI.get_work_all_comment(
+            auth, url, limit=limit, reply_limit=reply_limit
+        )
     else:
-        items = DouyinAPI.get_work_all_out_comment(auth, url, count=str(limit))
+        items = DouyinAPI.get_work_all_out_comment(auth, url, limit=limit)
     return _trim(items or [], limit)
 
 
@@ -166,7 +172,7 @@ def work_comments(url: str, limit: int = 50, with_replies: bool = True) -> dict:
 def work_comment_page(url: str, cursor: str = "0") -> dict:
     """按游标翻一页作品的一级评论（需要自己控制分页时用）。
 
-    接口固定每页 5 条，页大小不可调；要一次拿全量用 work_comments。
+    接口固定每页 5 条，页大小不可调；要批量抓取用 work_comments（可设 limit）。
 
     Args:
         url: 作品链接。
