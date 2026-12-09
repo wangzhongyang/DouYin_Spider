@@ -311,6 +311,12 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 `uid`、**`conversation_type`（1 单聊 / 2 群聊）与 `chat_type`（single / group）**、
 `conversation_id`、`conversation_short_id`、`index`、`server_message_id`，
 以及 `text`（文本）或 `url`（媒体地址）、`ts` / `received_at`。
+
+`50001` 是已读回执，不是聊天消息：`uid` 是读取方（自己或对方），`read_index` 是会话内
+最后一条已读消息的 `index`（和普通消息的 `index` 可直接比较；不是时间戳，也不是
+`server_message_id`）。`read_index=0` 表示回执没有具体位置（例如刚打开会话）。
+同一条回执服务端可能重复推送，按 `(conversation_id, uid, read_index)` 幂等去重即可。
+
 表情消息（type=5）额外带 `image_id / uri / package_id / display_name`，并把服务端原始
 content 放在 `raw_content`（含 `width / height / image_type / aweType` 等，转发或精确
 收藏时用）。
