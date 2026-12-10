@@ -306,6 +306,41 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 > 是接口侧的限流/风控，不是签名代码突然失效；降低读取频率、等待一段时间再试
 > 比连续重试更有效。
 
+#### 私信发送的 8610 / check_code=2
+
+`im_send_text` 返回 `ok=false` 时要看 `message/send` 的 protobuf 回执，不能只看
+`message=OK`：
+
+| 字段 | 含义 |
+|---|---|
+| `body.100.3`（`send_status`） | `SendMessageStatus`：0 成功，2 会话校验不过，3 消息校验不过 |
+| `body.100.5` / detail JSON `raw_check_code` | 2 = 服务端校验未通过 |
+| detail JSON `status_code` | 业务错误码；2026-12-10 这次是 **8610** |
+| detail JSON `tips` | 可读提示；这次为空 |
+
+2026-12-10 实测时间线：
+
+- 14:22–19:51：同一套代码 17 次发送成功（单聊/群聊都有）
+- 21:35–22:26：全部返回 `8610 / check_code=2 / send_status=3`，期间网页 UI 仍可发送
+- 23:09：**未改任何发送代码**，再次发送成功
+
+这期间做过的对照（均不能稳定复现 8610，说明不是请求字段问题）：
+
+- 原样重放网页成功请求（相同 URL / a_bogus / body / 请求头 / 浏览器 Cookie，
+  并使用 Chrome TLS 指纹）→ 8610
+- 用网页现取的 `identity_security_token`，在浏览器里用 XHR 发我们构造的 body
+  → 8610
+- 去掉/改写 `msToken`、`a_bogus` 输入、`Origin`/`sec-fetch`、UA、dtrait、
+  client-data、`client_message_id` → 仍是 8610
+- 当前 PC 网页版 `pcim` 的 `webSocketLevel=PushOnly`，发送前会 `forceHttp=true`；
+  WS 只用于收推送和 `hi` 心跳，消息发送走 HTTP `/v1/message/send`。不要为了
+  绕 8610 去实现 WS 发送。
+
+结论：8610 是**服务端临时风控 / 消息校验状态**，不是签名或字段拼错，也不是
+WS/HTTP 通道问题。遇到时降低发送频率、隔一段时间再试；不要在参数上连续试，
+频繁重试可能延长风控时间。回执解析会把 `send_status` 和业务 `status_code`
+分开记录，方便下次对照。
+
 #### 私信接收（WebSocket 推送）
 
 抖音**没有私信历史接口**，能拿到的只有 WebSocket 推送。所以 MCP 侧是一套
@@ -510,6 +545,7 @@ ingress:
 | 26/11/24 | - 私信支持群消息回复：新增会话列表（`im_conversations`，单聊/群聊分开查）、会话 ticket（`im_conversation_ticket`）、按会话发送（`im_send_text_to_conversation`，`conversation_type=2` 即群聊）；发送链路 `conversation_type` 参数化，不再写死 1 |
 | 26/11/24 | - 群消息补齐 @人 / 表情 / 引用回复（工具数 84）：`im_conversation_members`（成员 uid）、`emoji_list`（表情 token）、`sticker_favorites` / `sticker_collect`（收藏表情包列表、收藏/取消收藏）、`im_send_sticker_to_conversation`（群发表情包，`awe_type` 501=GIF / 510=消息贴纸）、`im_send_text_to_conversation` 支持 `mentions` / `emojis` / `reply`；回复走 `aweType=703 + ref_msg_info`；私信 type=5 事件补充 `image_id / uri / package_id` 便于直接收藏 |
 | 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
+| 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
 
 ## 🤝 欢迎贡献 PR
 

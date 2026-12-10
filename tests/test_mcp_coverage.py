@@ -478,6 +478,42 @@ def test_parse_send_receipt_success_and_silent_failure():
     assert "重新登录" in fail["tips"]
 
 
+def test_parse_send_receipt_8610_risk_block():
+    """8610：body.status=3，detail.status_code=8610 / raw_check_code=2。
+
+    2026-12-10 21:35-22:26 的真实回执。send_status 和业务 status_code 必须
+    分开保留，否则日志里只剩 8610，看不出消息校验状态。
+    """
+    import json
+
+    from builder.proto import ProtoBuilder as PB
+    from dy_apis.douyin_api import _parse_send_receipt
+
+    detail = {
+        "status_code": 8610,
+        "tips": "",
+        "status_msg": {"msg_type": 2, "msg_content": {"tips": "", "template": []}},
+        "decision_type": "",
+        "raw_check_code": 2,
+        "extra": "",
+        "decision_conf": "",
+        "popup_conf": "",
+        "identity_verification_decision": "",
+    }
+    inner = (
+        PB.proto_field_varint(3, 3)
+        + PB.proto_field_bytes(4, b"client-msg-id")
+        + PB.proto_field_varint(5, 2)
+        + PB.proto_field_bytes(6, json.dumps(detail, ensure_ascii=False).encode())
+    )
+    receipt = _parse_send_receipt(_send_receipt(inner))
+    assert receipt["server_message_id"] == 0
+    assert receipt["status_code"] == 8610
+    assert receipt["send_status"] == 3
+    assert receipt["check_code"] == 2
+    assert receipt["tips"] == ""
+
+
 def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
     captured: dict = {}
 

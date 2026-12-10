@@ -39,6 +39,7 @@ def _parse_send_receipt(content: bytes) -> dict:
     receipt = {
         "server_message_id": 0,
         "status_code": 0,
+        "send_status": 0,
         "check_code": 0,
         "tips": "",
         "trace_id": "",
@@ -80,6 +81,10 @@ def _parse_send_receipt(content: bytes) -> dict:
 
     receipt["server_message_id"] = as_int(pick(send_body, "1"))
     receipt["status_code"] = as_int(pick(send_body, "3"))
+    # ``SendMessageBody.status`` 是 SendMessageStatus 枚举（0 成功、2 会话校验
+    # 不过、3 消息校验不过……），和下面 detail JSON 里的业务 status_code（如
+    # 8610）不是同一个东西。单独保留，排查风控回执时两者要一起看。
+    receipt["send_status"] = receipt["status_code"]
     receipt["check_code"] = as_int(pick(send_body, "5"))
     detail = pick(send_body, "6")
     if isinstance(detail, bytes):
@@ -2907,7 +2912,11 @@ class DouyinAPI:
         receipt = _parse_send_receipt(resp.content)
         # message=OK 只代表请求被受理；真正的投递结果在 body.100 里：
         # 成功带 server_message_id 且 status_code=0，失败可能仍 message=OK，
-        # 但 status_code 非 0（例如 7911），必须按状态码判断。
+        # 但 status_code 非 0（7911=系统繁忙、8610=服务端风控/消息校验未过），
+        # 必须按状态码判断。8610 在 2026-12-10 实测是**临时性**风控状态：
+        # 相同代码在 21:35-22:26 全部失败，间隔一段时间后 23:09 恢复，
+        # 和 a_bogus / msToken / UA / dtrait / WS 通道都无关，别在请求参数上
+        # 反复试；隔一段时间再发即可。
         accepted = resp_json.get('message') == 'OK'
         delivered = accepted and receipt['status_code'] == 0
         envelope = (f"build={requestProto.build_number} "
@@ -2928,10 +2937,11 @@ class DouyinAPI:
         else:
             logger.error(
                 '私信未投递 conversation_id={} type={} msg_type={} envelope={} '
-                'http={} message={} status_code={} check_code={} tips={} trace_id={} resp={}',
+                'http={} message={} status_code={} send_status={} check_code={} '
+                'tips={} trace_id={} resp={}',
                 conversation_id, conversation_type, message_type, envelope,
                 resp.status_code, resp_json.get('message'), receipt['status_code'],
-                receipt['check_code'], receipt['tips'] or '-',
+                receipt['send_status'], receipt['check_code'], receipt['tips'] or '-',
                 receipt['trace_id'] or '-', resp_json,
             )
         return delivered
