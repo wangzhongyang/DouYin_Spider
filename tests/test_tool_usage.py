@@ -33,3 +33,14 @@ def test_percentile():
     assert percentile([10], 0.95) == 10
     assert percentile([1, 2, 3, 4, 5], 0.95) == 5
     assert percentile([5, 1, 3, 2, 4], 0.5) == 3
+
+
+def test_result_failed_marks_business_failure():
+    """im_send_text 收到 8610 时返回 {"ok": False}，不能算成功。"""
+    from mcp_server.tools._common import result_failed
+
+    assert result_failed({"ok": False, "to": "1"}) is True
+    assert result_failed({"ok": True}) is False
+    assert result_failed({"conversation_id": "x"}) is False
+    assert result_failed([("ok", False)]) is False
+    assert result_failed(None) is False

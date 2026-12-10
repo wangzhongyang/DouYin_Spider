@@ -234,7 +234,9 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
   `ok=false`，不再把“已提交”伪装成“已送达”
 - 每次工具调用会打一条 `tool_call name=... category=... ok=... ms=... client=...`
   （不含参数内容），用 `python -m mcp_server.tool_usage` 可按分类/工具汇总调用次数、
-  失败率、平均/P95 耗时和未调用工具；旧日志只有 `CallToolRequest` 总数，无法按工具归因
+  失败率、平均/P95 耗时和未调用工具；旧日志只有 `CallToolRequest` 总数，无法按工具归因。
+  业务层返回 `{"ok": false}`（例如私信发送收到 8610）也按 `ok=0` 记，不会因为
+  没抛异常而统计成成功
 
 #### 对外端点
 

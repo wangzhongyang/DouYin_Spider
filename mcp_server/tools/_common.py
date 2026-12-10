@@ -261,6 +261,16 @@ def _log_tool_call(name: str, category: str, ok: bool, started: float,
         )
 
 
+def result_failed(result: Any) -> bool:
+    """工具返回值里的业务失败标志。
+
+    大多数写工具约定失败时返回 ``{"ok": False, ...}`` 而不是抛异常，例如
+    ``im_send_text`` 收到 8610 回执。若只按“有没有抛异常”记 ok，这类失败会
+    被统计成成功，所以这里以返回值里的 ``ok is False`` 为准。
+    """
+    return isinstance(result, dict) and result.get("ok") is False
+
+
 def make_callable(spec: ToolSpec, config: MCPConfig, limiter: WriteRateLimiter) -> Callable[..., Any]:
     """把同步工具包成 async：鉴权/限流在事件循环里做，抖音调用丢线程池。"""
     category = spec.fn.__module__.rsplit(".", 1)[-1]
@@ -276,7 +286,10 @@ def make_callable(spec: ToolSpec, config: MCPConfig, limiter: WriteRateLimiter) 
                 limiter.check()
             result = await anyio.to_thread.run_sync(lambda: spec.fn(*args, **kwargs))
             result = json_safe(result)
-            ok = True
+            if result_failed(result):
+                error = "business_result.ok=false"
+            else:
+                ok = True
             return result
         except ToolError as exc:
             error = _sanitize_error(exc)
