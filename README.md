@@ -338,10 +338,18 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
   WS 只用于收推送和 `hi` 心跳，消息发送走 HTTP `/v1/message/send`。不要为了
   绕 8610 去实现 WS 发送。
 
-结论：8610 是**服务端临时风控 / 消息校验状态**，不是签名或字段拼错，也不是
-WS/HTTP 通道问题。遇到时降低发送频率、隔一段时间再试；不要在参数上连续试，
-频繁重试可能延长风控时间。回执解析会把 `send_status` 和业务 `status_code`
-分开记录，方便下次对照。
+2026-12-12 进一步绕过 PC SDK 直接向 frontier WS 发了
+`PushFrame{service=5, method=1, payloadType="pb", payload=Request(cmd=100)}`：
+服务端确实回了 `cmd=100` 回执，但业务码是 **8611**、`send_status=3`、
+`check_code=2`，同样没有 `server_message_id`、消息不投递。PC SDK 的
+`SendMsgHandler.forceHttp()` 也硬编码返回 `true`（`webSocketLevel` 只影响
+读命令）。所以 **WS 不是 8610 的绕过方案**，风控在消息校验层，和
+HTTP/WS 通道无关。
+
+结论：8610/8611 是**服务端临时风控 / 消息校验状态**，不是签名或字段拼错，
+也不是 WS/HTTP 通道问题。遇到时降低发送频率、隔一段时间再试；不要在参数上
+连续试，频繁重试可能延长风控时间。回执解析会把 `send_status` 和业务
+`status_code` 分开记录，方便下次对照。
 
 #### 私信接收（WebSocket 推送）
 
@@ -548,6 +556,7 @@ ingress:
 | 26/11/24 | - 群消息补齐 @人 / 表情 / 引用回复（工具数 84）：`im_conversation_members`（成员 uid）、`emoji_list`（表情 token）、`sticker_favorites` / `sticker_collect`（收藏表情包列表、收藏/取消收藏）、`im_send_sticker_to_conversation`（群发表情包，`awe_type` 501=GIF / 510=消息贴纸）、`im_send_text_to_conversation` 支持 `mentions` / `emojis` / `reply`；回复走 `aweType=703 + ref_msg_info`；私信 type=5 事件补充 `image_id / uri / package_id` 便于直接收藏 |
 | 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
 | 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
+| 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
 
 ## 🤝 欢迎贡献 PR
 

@@ -2916,7 +2916,9 @@ class DouyinAPI:
         # 必须按状态码判断。8610 在 2026-12-10 实测是**临时性**风控状态：
         # 相同代码在 21:35-22:26 全部失败，间隔一段时间后 23:09 恢复，
         # 和 a_bogus / msToken / UA / dtrait / WS 通道都无关，别在请求参数上
-        # 反复试；隔一段时间再发即可。
+        # 反复试；隔一段时间再发即可。2026-12-12 直接走 frontier WS 发
+        # cmd=100 返回 8611 / send_status=3，同样不投递，进一步确认风控在
+        # 消息校验层，换通道没有用。
         accepted = resp_json.get('message') == 'OK'
         delivered = accepted and receipt['status_code'] == 0
         envelope = (f"build={requestProto.build_number} "
