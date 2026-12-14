@@ -80,6 +80,24 @@ def _confirm_browser_delivery(auth, *, text: str, conversation_id: str,
     return None
 
 
+def _body_rewrite(content: Any, mentioned: list | None = None,
+                  ref_info: dict | None = None,
+                  message_type: int | None = None) -> dict:
+    """Fetch 层 body 改写参数。
+
+    只给需要替换的字段；浏览器原 body 里的 UA/屏幕/ticket/identity token
+    等全部保留，整包重建会 8610。
+    """
+    rewrite: dict = {"content": content}
+    if mentioned:
+        rewrite["mentioned_users"] = [int(uid) for uid in mentioned]
+    if ref_info:
+        rewrite["ref_msg_info"] = ref_info
+    if message_type is not None:
+        rewrite["message_type"] = int(message_type)
+    return rewrite
+
+
 def _browser_send(
     config,
     auth,
@@ -90,6 +108,7 @@ def _browser_send(
     conversation_id: str = "",
     conversation_type: int = 1,
     api_receipt: dict | None = None,
+    rewrite: dict | None = None,
 ) -> dict:
     """调用网页端发送器，并把 API 回执一起返回，方便对照。"""
     from ..im_browser import get_browser_sender
@@ -102,14 +121,20 @@ def _browser_send(
     except Exception:
         pass
 
-    result = get_browser_sender(config).send_text(
-        cookies=auth.cookie,
-        text=text,
-        target_uid=target_uid,
-        target_name=target_name,
-        conversation_id=conversation_id,
-        conversation_type=conversation_type,
-    )
+    sender = get_browser_sender(config)
+    common = {
+        "cookies": auth.cookie,
+        "text": text,
+        "target_uid": target_uid,
+        "target_name": target_name,
+        "conversation_id": conversation_id,
+        "conversation_type": conversation_type,
+    }
+    result = sender.send_text(rewrite=rewrite, **common)
+    if rewrite and result.get("reason") == "browser_net_unavailable":
+        # CDP Fetch 不可用（例如 profile 被别的进程占用）时退回 UI 发送，
+        # 这时还没有发过任何请求，不存在重复投递风险。
+        result = sender.send_text(**common)
     if result.get("ok") and not result.get("server_message_id"):
         event = _confirm_browser_delivery(
             auth, text=text, conversation_id=conversation_id,
@@ -376,20 +401,18 @@ def im_send_text_to_conversation(
 
     config = _browser_fallback_config()
     if config and _is_message_check_failure(receipt):
-        if mentioned or ref_info:
-            return {"ok": False, "via": "api", **base,
-                    "status_code": receipt.get("status_code"),
-                    "send_status": receipt.get("send_status"),
-                    "browser_fallback": "skipped_rich_message"}
         target_uid = _peer_uid(conversation_id) if ctype == 1 else ""
         target_name = _group_name(auth, conversation_id) if ctype == 2 else ""
         browser_text = "".join(str(token) for token in (emojis or [])) + (text or "")
+        rewrite = _body_rewrite(content, mentioned, ref_info)
+        # @/引用放进了 rewrite 的 mentioned_users/ref_msg_info，不需要再跳过。
         browser = _browser_send(
             config, auth, text=browser_text, target_uid=target_uid,
             target_name=target_name, conversation_id=str(conversation_id),
-            conversation_type=ctype, api_receipt=receipt,
+            conversation_type=ctype, api_receipt=receipt, rewrite=rewrite,
         )
-        return {**browser, "via": "browser", **base}
+        via = "browser_net" if browser.get("body_replaced") else "browser"
+        return {**browser, "via": via, **base}
 
     return {"ok": False, "via": "api", **base,
             "status_code": receipt.get("status_code"),
@@ -433,18 +456,15 @@ def im_send_text(target: str, text: str = "", mentions: list[dict] | None = None
 
     config = _browser_fallback_config()
     if config and _is_message_check_failure(receipt):
-        if mentioned or ref_info:
-            return {"ok": False, "via": "api", **base,
-                    "status_code": receipt.get("status_code"),
-                    "send_status": receipt.get("send_status"),
-                    "browser_fallback": "skipped_rich_message"}
         browser_text = "".join(str(token) for token in (emojis or [])) + (text or "")
+        rewrite = _body_rewrite(content, mentioned, ref_info)
         browser = _browser_send(
             config, auth, text=browser_text, target_uid=str(_uid),
             conversation_id=str(conversation_id), conversation_type=1,
-            api_receipt=receipt,
+            api_receipt=receipt, rewrite=rewrite,
         )
-        return {**browser, "via": "browser", **base}
+        via = "browser_net" if browser.get("body_replaced") else "browser"
+        return {**browser, "via": via, **base}
 
     return {"ok": False, "via": "api", **base,
             "status_code": receipt.get("status_code"),

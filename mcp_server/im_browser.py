@@ -9,11 +9,13 @@ HTTP ``/v1/message/send`` 返回 8610/8611（消息校验未过）时，用 Patc
   Playwright/Chrome；MCP 工具线程只通过队列投递命令。
 - profile 放 ``datas/`` 下（已 gitignore），保留 IndexedDB、bd-ticket-guard
   密钥和登录态；每次发送前仍注入当前 Cookie，避免 .env 更新后不生效。
-- 只发送纯文本。@人 / 引用回复需要额外的 UI 操作和 richTextInfos，暂不伪造，
-  避免发出内容不完整的消息。
+- 默认走浏览器网络层模式：网页端只触发一次真实发送，CDP Fetch 改写浏览器
+  protobuf 里的 content/mentioned_users/ref_msg_info，支持文本、@、引用、
+  表情；只有 CDP Fetch 不可用时才退回“输入正文 + 点击发送”的纯文本 UI 模式。
 """
 from __future__ import annotations
 
+import base64
 import queue
 import re
 import threading
@@ -31,10 +33,14 @@ HOME_URL = "https://www.douyin.com/"
 CHAT_READY_TIMEOUT_MS = 45_000
 # 等目标用户的 im/user/info 响应（昵称/头像）的上限。
 TARGET_INFO_TIMEOUT_MS = 10_000
-# 点击发送后等 message/send 回执的上限。
-SEND_RECEIPT_TIMEOUT_S = 20
+# 点击发送后等 message/send 回执的上限；response.body() 在 CDP Fetch
+# 拦截后要等响应流收尾，实测 5-20 秒，这里留更长的宽限。
+RECEIPT_BODY_TIMEOUT_S = 45
 # 浏览器空闲多久后关闭，释放内存；下次发送会重新启动。
 IDLE_CLOSE_SECONDS = 300
+# 网络层模式的输入占位：真实内容在 CDP Fetch 层替换，这里只负责触发一次
+# 真实发送，让 secsdk 生成 a_bogus/ticket-guard 签名。
+PAYLOAD_PLACEHOLDER = "占位"
 
 
 class BrowserSendError(RuntimeError):
@@ -102,8 +108,16 @@ class DouyinBrowserSender:
         target_name: str = "",
         conversation_id: str = "",
         conversation_type: int = 1,
+        rewrite: dict | None = None,
     ) -> dict:
-        """在网页端给目标会话发一条纯文本；返回结构化结果，不抛异常。"""
+        """在网页端发一条消息；返回结构化结果，不抛异常。
+
+        ``rewrite`` 非空时走浏览器网络层模式：网页端只负责触发一次真实发送
+        （拿到 secsdk 的 ``a_bogus``/ticket-guard 签名），CDP Fetch 在请求
+        发出前解析浏览器自己的 protobuf，只替换 ``content`` /
+        ``mentioned_users`` / ``ref_msg_info``。``a_bogus`` 不包含 body，
+        整包重建会 8610，所以必须保留浏览器原 body 的其余字段。
+        """
         self._ensure_worker()
         future: Future = Future()
         self._queue.put({
@@ -115,6 +129,7 @@ class DouyinBrowserSender:
             "target_name": str(target_name or ""),
             "conversation_id": str(conversation_id or ""),
             "conversation_type": int(conversation_type or 1),
+            "rewrite": dict(rewrite or {}),
         })
         try:
             return future.result(timeout=self.timeout)
@@ -226,13 +241,13 @@ class DouyinBrowserSender:
         target_name = command["target_name"]
         conversation_id = command["conversation_id"]
         conversation_type = command["conversation_type"]
+        rewrite = command.get("rewrite") or {}
 
         if not text.strip():
             raise BrowserSendError("empty_text", "消息正文为空")
 
         user_info: dict[str, dict] = {}
         receipt: dict = {}
-        receipt_event = threading.Event()
 
         def on_response(response: Any) -> None:
             url = response.url or ""
@@ -252,14 +267,15 @@ class DouyinBrowserSender:
                     }
             elif "message/send" in url:
                 logger.info(
-                    "浏览器 message/send 回执 status={} url={}",
-                    response.status, url[:220],
+                    "浏览器 message/send 回执 status={} method={} url={}",
+                    response.status, response.request.method, url[:220],
                 )
                 try:
                     body = response.body()
                 except Exception as exc:
                     logger.warning("浏览器 message/send 读取响应失败: {}", exc)
                     return
+                logger.info("浏览器 message/send 回执 body_len={}", len(body or b""))
                 if not body:
                     return
                 try:
@@ -267,8 +283,29 @@ class DouyinBrowserSender:
                 except Exception as exc:
                     logger.warning("浏览器 message/send 回执解析失败: {}", exc)
                     return
+                logger.info(
+                    "浏览器 message/send 回执解析 status_code={} send_status={} server_message_id={}",
+                    parsed.get("status_code"), parsed.get("send_status"),
+                    parsed.get("server_message_id"),
+                )
                 receipt.update(parsed)
-                receipt_event.set()
+
+        def wait_receipt(seconds: float) -> bool:
+            """等待回执，同时 pump 页面事件。
+
+            不能用 ``threading.Event.wait``：Patchright 同步 API 在同一线程
+            派发事件，阻塞等待会让 ``response.body()`` 拿不到结果，实测一直
+            卡到 wait 超时（5/20/45 秒都精确对齐）。
+            """
+            deadline = time.time() + max(0.0, seconds)
+            while time.time() < deadline:
+                if receipt:
+                    return True
+                try:
+                    page.wait_for_timeout(100)
+                except Exception:
+                    return bool(receipt)
+            return bool(receipt)
 
         def on_request(request: Any) -> None:
             url = request.url or ""
@@ -300,7 +337,6 @@ class DouyinBrowserSender:
                     return
                 logger.info("浏览器 WS 回执 cmd=100 seq={} message={}", response.sequence_id, response.message)
                 receipt.update(_parse_receipt(frame.payload))
-                receipt_event.set()
             except Exception:
                 return
 
@@ -329,6 +365,8 @@ class DouyinBrowserSender:
 
         context.on("page", attach_page)
 
+        cdp = None
+        net_seen = {"value": False}
         try:
             self._install_cookies(page, context, cookies)
 
@@ -389,8 +427,13 @@ class DouyinBrowserSender:
             editor.click()
             page.keyboard.press("Meta+A")
             page.keyboard.press("Backspace")
-            page.keyboard.type(text, delay=25)
+            # 网络层模式只输入短占位，真实 body 在 Fetch 层改写；普通模式
+            # 维持原来的“输入正文再点发送”。
+            page.keyboard.type(PAYLOAD_PLACEHOLDER if rewrite else text, delay=25)
             page.wait_for_timeout(200)
+
+            if rewrite:
+                cdp = self._install_body_rewriter(context, page, rewrite, net_seen)
 
             send_button = page.locator("svg.e2e-send-msg-btn").first
             if not send_button.is_visible():
@@ -400,19 +443,36 @@ class DouyinBrowserSender:
                 )
             send_button.click()
 
-            if not receipt_event.wait(1.0):
+            if rewrite and not net_seen["value"]:
+                # Fetch 是异步事件，点击后要给 CDP 一点时间把请求暂停下来；
+                # 立刻判断会把“还没到”误判成“没发请求”。
+                deadline = time.time() + 10
+                while time.time() < deadline and not net_seen["value"]:
+                    page.wait_for_timeout(200)
+                if not net_seen["value"]:
+                    # Fetch 已开启却没截到 message/send：不能把“输入框清空”
+                    # 当成功，否则会把占位文本当成真实结果报给调用方。
+                    raise BrowserSendError(
+                        "browser_net_no_request",
+                        "已点击发送，但没有截获到 message/send 请求",
+                        body_replaced=False,
+                    )
+
+            if not wait_receipt(1.0):
                 # 当前 PC IM 偶尔把发送放到 Playwright 看不到的 worker/通道里：
                 # 消息已送达，但 page 的 request/response/websocket 事件都没有。
                 # 这时用输入框是否清空作为“UI 已接受发送”的兜底信号，再由工具层
                 # 用 IM 事件缓冲确认（见 tools/im.py），避免误报失败后重复发送。
-                deadline = time.time() + SEND_RECEIPT_TIMEOUT_S
+                deadline = time.time() + RECEIPT_BODY_TIMEOUT_S
                 while time.time() < deadline:
                     try:
                         current = editor.inner_text().replace("\u200b", "").strip()
                     except Exception:
                         current = ""
                     if not current:
-                        receipt_event.wait(5.0)
+                        # response.body() 实测要等 5 秒左右才拿到 129 字节
+                        # 回执；这里必须等完整超时，不能只等 5 秒。
+                        wait_receipt(RECEIPT_BODY_TIMEOUT_S)
                         break
                     page.wait_for_timeout(250)
 
@@ -425,6 +485,7 @@ class DouyinBrowserSender:
                     "ok": delivered,
                     "via": "browser",
                     "delivery": "receipt",
+                    "body_replaced": bool(rewrite),
                     "server_message_id": receipt.get("server_message_id", 0),
                     "status_code": receipt.get("status_code", -1),
                     "send_status": receipt.get("send_status", -1),
@@ -449,6 +510,7 @@ class DouyinBrowserSender:
                     "ok": True,
                     "via": "browser",
                     "delivery": "editor_cleared",
+                    "body_replaced": bool(rewrite),
                     "server_message_id": 0,
                     "status_code": -1,
                     "send_status": -1,
@@ -474,6 +536,15 @@ class DouyinBrowserSender:
                 )
             return result
         finally:
+            if cdp is not None:
+                try:
+                    cdp.send("Fetch.disable")
+                except Exception:
+                    pass
+                try:
+                    cdp.detach()
+                except Exception:
+                    pass
             try:
                 page.remove_listener("response", on_response)
                 page.remove_listener("request", on_request)
@@ -481,6 +552,77 @@ class DouyinBrowserSender:
                 pass
 
     # ── 页面操作 ─────────────────────────────────────────────
+    @staticmethod
+    def _install_body_rewriter(context: Any, page: Any, rewrite: dict,
+                               seen: dict) -> Any:
+        """在 CDP Fetch 层改写浏览器发起的 message/send body。
+
+        只替换 ``content`` / ``mentioned_users`` / ``ref_msg_info``，
+        浏览器自己的 UA、屏幕、referer、ticket、identity_security_token
+        全部保留：2026-12-14 实测整包重建（Windows 指纹）会 8610，
+        只改这些内容字段才和浏览器一致。
+
+        ``a_bogus`` 只签 URL、不包含 body，所以签名仍然有效。
+        """
+        from dy_apis.douyin_api import DouyinAPI
+
+        try:
+            cdp = context.new_cdp_session(page)
+            cdp.send("Fetch.enable", {
+                "patterns": [{"urlPattern": "*v1/message/send*",
+                              "requestStage": "Request"}],
+            })
+        except Exception as exc:
+            raise BrowserSendError(
+                "browser_net_unavailable", f"CDP Fetch 不可用: {exc}"
+            ) from exc
+
+        def on_paused(params: dict) -> None:
+            request = params.get("request") or {}
+            request_id = params.get("requestId")
+            if not request_id:
+                return
+            try:
+                if request.get("method") == "OPTIONS":
+                    # CORS 预检要放行，真正的 POST 才有机会被改写。
+                    cdp.send("Fetch.continueRequest", {"requestId": request_id})
+                    return
+                if seen["value"]:
+                    # 同一次发送里若页面重试，避免重复投递。
+                    cdp.send("Fetch.failRequest", {
+                        "requestId": request_id, "errorReason": "Aborted",
+                    })
+                    return
+                seen["value"] = True
+                entries = request.get("postDataEntries") or []
+                raw = b"".join(
+                    base64.b64decode(entry.get("bytes", "")) for entry in entries
+                )
+                if not raw:
+                    raise ValueError("message/send 没有 postData")
+                new_raw = DouyinAPI.rewrite_send_payload(
+                    raw,
+                    content=rewrite.get("content"),
+                    mentioned_users=rewrite.get("mentioned_users"),
+                    ref_msg_info=rewrite.get("ref_msg_info"),
+                    message_type=rewrite.get("message_type"),
+                )
+                cdp.send("Fetch.continueRequest", {
+                    "requestId": request_id,
+                    "postData": base64.b64encode(new_raw).decode(),
+                })
+            except Exception as exc:
+                logger.error("浏览器网络层改写 body 失败，已中止请求: {}", exc)
+                try:
+                    cdp.send("Fetch.failRequest", {
+                        "requestId": request_id, "errorReason": "Aborted",
+                    })
+                except Exception:
+                    pass
+
+        cdp.on("Fetch.requestPaused", on_paused)
+        return cdp
+
     @staticmethod
     def _install_cookies(page: Any, context: Any, cookies: dict[str, str]) -> None:
         """把 .env 的 Cookie 注入当前 profile；domain 失败时退回 url。"""

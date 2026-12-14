@@ -50,6 +50,10 @@ LIVE_METHODS = {
 }
 
 
+# 浏览器私信兜底内部使用的 protobuf 工具，不通过 douyin_api_call 暴露。
+INTERNAL_METHODS = {"rewrite_send_payload"}
+
+
 def _api_methods() -> set[str]:
     """公开方法名；纯别名（send_text = send_msg 这类）只保留一份语义，直接跳过。"""
     members = {
@@ -69,7 +73,7 @@ def test_every_non_live_api_method_is_reachable():
     source = "\n".join(path.read_text() for path in TOOLS_DIR.glob("*.py"))
     referenced = set(re.findall(r"DouyinAPI\.([A-Za-z_]+)", source))
     whitelisted = set(READ_METHODS) | set(WRITE_METHODS)
-    missing = sorted(_api_methods() - LIVE_METHODS - referenced - whitelisted)
+    missing = sorted(_api_methods() - LIVE_METHODS - referenced - whitelisted - INTERNAL_METHODS)
     assert missing == [], f"接口端有、MCP 调不到：{missing}"
 
 

@@ -385,17 +385,38 @@ MCP_IM_BROWSER_IDLE=300             # 空闲多少秒关闭浏览器，释放内
 
 - 只有 API 回执是 `8610/8611 + send_status=3 + 没有 server_message_id`
   这种**明确未投递**才触发，避免把网络超时等不确定失败重发成两条。
-- 用 Patchright 启动系统 Chrome（`channel="chrome"`），复用持久 profile 和
-  当前 Cookie，在网页聊天里输入并点击发送；默认无头运行。
-- 只支持纯文本。带 `mentions` 或 `reply` 的消息会跳过兜底并返回
-  `browser_fallback=skipped_rich_message`，避免发出缺 richTextInfos 的消息。
-- 返回里 `via=browser`：
-  - `delivery=receipt`：拿到了网页端 `message/send` 回执
-  - `delivery=editor_cleared`：回执没被 Playwright 捕获，但输入框已清空
-  - `delivery=im_event`：用 IM 事件缓冲确认，并补上 `server_message_id`
+- 默认走**浏览器网络层改写**：网页端只负责发起一次真实 `message/send`
+  （由 secsdk 生成 `a_bogus`、bd-ticket-guard、dtrait），CDP Fetch 解析
+  浏览器自己的 protobuf，**只改 `content` / `mentioned_users` /
+  `ref_msg_info`**，UA、屏幕、referer、ticket、identity token 全部保留。
+  `a_bogus` 只签 URL、不包含 body，所以签名仍有效。返回
+  `via=browser_net`、`delivery=receipt`。
+- 注意：不能用 Python 重新构造整个 body（`ProtoBuilder` 的 Windows 指纹
+  和真实 Chrome 不一致）。2026-12-14 实测整包重建会 8610，只改内容字段
+  才正常送达。
+- 网络层替换不可用（例如 CDP Fetch 启动失败）时才退回原来的
+  **UI 输入 + 点击发送**，返回 `via=browser`；这条路径只支持纯文本。
+- 带 `mentions` 或 `reply` 的消息也走网络层改写：`mentioned_users` 和
+  `ref_msg_info` 直接写进浏览器原 body，不再跳过。
+- `delivery=receipt` 表示拿到了网页端 `message/send` 回执：
+  `status_code=0` 且 `server_message_id` 非空才算成功；
+  `delivery=editor_cleared` 表示回执没捕获但输入框已清空；
+  `delivery=im_event` 表示用 IM 事件缓冲确认并补上了 `server_message_id`。
 - 浏览器是独立进程，首次发送要加载网页（约 10–20 秒）；空闲
   `MCP_IM_BROWSER_IDLE` 秒后自动关闭。服务日志里会有
   `浏览器私信已提交` / `浏览器私信未投递`。
+
+原理（2026-12-14 实测）：
+
+- IM SDK 自己只拼 `apiUrl + path`，不生成 `a_bogus`；签名由页面的
+  `runtime_bundler_34.js`（secsdk）+ `sdk-glue.js` + secure-consumer-sdk
+  在 `XMLHttpRequest.send` 外层完成。
+- 不点 UI、从页面主世界直接发 XHR **不会**经过这层签名，即使回执
+  `status_code=0` 也可能不投递（实测复用了旧 `client_message_id` 时出现
+  假成功，换成全新 ID 后直接 8610）。
+- Patchright 的 `add_init_script` / `Page.addScriptToEvaluateOnNewDocument`
+  实测都不执行；需要运行时注入或 Fetch 拦截时必须用裸 CDP 会话
+  （`context.new_cdp_session(page)` 可用）。
 
 限制：兜底依赖本机 Chrome 和 profile 登录态；profile 失效、验证码、网页改版
 都会让它失败。它不是“永久绕过风控”，只是把 API 侧的 8610/8611 换成网页端
@@ -607,7 +628,7 @@ ingress:
 | 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
 | 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
 | 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
-| 26/12/14 | - 新增私信网页端兜底：API 返回 `8610/8611 + send_status=3` 且无 `server_message_id` 时，用 Patchright + 本机 Chrome 持久 profile 在网页聊天发送；只发纯文本，@/引用跳过；通过 IM 事件缓冲确认并补 `server_message_id`。实测网页端发送成功，`server_message_id` 正常返回 |
+| 26/12/14 | - 新增私信网页端兜底：API 返回 `8610/8611 + send_status=3` 且无 `server_message_id` 时，用 Patchright + 本机 Chrome 持久 profile 在网页聊天发送；初始只发纯文本、@/引用跳过；通过 IM 事件缓冲确认并补 `server_message_id`。实测网页端发送成功，`server_message_id` 正常返回。同日定位到：IM SDK 只拼 `apiUrl + path`，`a_bogus`/guard/dtrait 由页面 secsdk 在 `XHR.send` 外层生成；`a_bogus` 只签 URL、不含 protobuf body，CDP Fetch 替换 body 后实测送达；页面主世界直接 XHR 不经过 secsdk，复用旧 `client_message_id` 会出现 `status_code=0` 但不投递，换新 ID 后直接 8610；Patchright 的 init script 三种注入方式都不执行，运行时注入/Fetch 必须用裸 CDP 会话。兜底升级为「UI 只触发一次真实发送 + Fetch 层只改 content/mentions/ref」，支持 @/引用/表情；整包重建会 8610 |
 
 ## 🤝 欢迎贡献 PR
 

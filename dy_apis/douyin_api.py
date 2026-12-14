@@ -2954,6 +2954,53 @@ class DouyinAPI:
         return delivered, receipt, resp_json
 
     @staticmethod
+    def rewrite_send_payload(raw: bytes, *, content, mentioned_users=None,
+                             ref_msg_info=None, message_type=None) -> bytes:
+        """改写浏览器已经构造好的 ``message/send`` protobuf body。
+
+        只替换消息内容字段，保留浏览器自己的 UA、屏幕、referer、ticket、
+        identity_security_token 等字段。2026-12-14 实测：整包用 Python
+        重建（Windows 指纹）会 8610；只改浏览器 body 的文本则正常送达。
+        """
+        from static import Request_pb2
+
+        msg = Request_pb2.Request()
+        msg.ParseFromString(raw)
+        body = msg.body.send_message_body
+        if isinstance(content, (dict, list, tuple)):
+            body.content = json.dumps(
+                content, ensure_ascii=False, separators=(",", ":")
+            )
+        else:
+            body.content = str(content)
+        if mentioned_users is not None:
+            del body.mentioned_users[:]
+            body.mentioned_users.extend(int(uid) for uid in mentioned_users)
+        if ref_msg_info:
+            # 引用回复：SendMessageRequestBody.ref_msg_info（字段 11）。
+            # static/Request.proto 的字段名是旧的，直接按 wire 格式合并。
+            ref_payload = ProtoBuilder.proto_field_varint(
+                1, int(ref_msg_info.get("referenced_message_id") or 0)
+            )
+            hint = ref_msg_info.get("hint")
+            if hint:
+                ref_payload += ProtoBuilder.proto_field_bytes(
+                    2, str(hint).encode("utf-8")
+                )
+            if ref_msg_info.get("root_message_id"):
+                ref_payload += ProtoBuilder.proto_field_varint(
+                    3, int(ref_msg_info["root_message_id"])
+                )
+            merged = (
+                body.SerializeToString()
+                + ProtoBuilder.proto_field_bytes(11, ref_payload)
+            )
+            body.ParseFromString(merged)
+        if message_type is not None:
+            body.message_type = int(message_type)
+        return msg.SerializeToString()
+
+    @staticmethod
     def _send_message_raw(auth, conversation_id, conversation_short_id, ticket,
                           message_type, content, **kwargs) -> bool:
         """发送一条已构造好的 PC IM 消息，返回是否投递。

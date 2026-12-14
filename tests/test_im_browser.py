@@ -83,9 +83,85 @@ def test_im_send_text_uses_browser_when_8610(monkeypatch):
     assert captured["conversation_id"] == "0:1:53127236531:2511699079608468"
     assert captured["conversation_type"] == 1
     assert captured["text"] == "hello"
+    assert captured["rewrite"]["content"] == {"text": "hello"}
 
 
-def test_im_send_text_skips_browser_for_mentions(monkeypatch):
+def test_im_send_text_uses_body_rewrite_when_available(monkeypatch):
+    auth = FakeAuth()
+    monkeypatch.setattr(im_tools, "douyin_auth", lambda: auth)
+    monkeypatch.setattr(
+        im_tools.DouyinAPI, "open_conversation_with_user",
+        lambda _auth, target: (53127236531, "0:1:53127236531:2511699079608468", 753, "ticket"),
+    )
+    monkeypatch.setattr(
+        im_tools.DouyinAPI, "build_text_content",
+        lambda text, **_kwargs: ({"text": text}, [], None),
+    )
+    monkeypatch.setattr(
+        im_tools.DouyinAPI, "send_msg_detail",
+        lambda *_args, **_kwargs: (
+            False,
+            {"status_code": 8610, "send_status": 3, "check_code": 2,
+             "server_message_id": 0, "tips": ""},
+            {},
+        ),
+    )
+    monkeypatch.setattr(
+        im_tools, "_browser_fallback_config",
+        lambda: SimpleNamespace(im_browser_fallback=True),
+    )
+    captured = {}
+
+    def fake_browser(config, auth_, **kwargs):
+        captured.update(kwargs)
+        return {"ok": True, "via": "browser", "body_replaced": True,
+                "server_message_id": 456}
+
+    monkeypatch.setattr(im_tools, "_browser_send", fake_browser)
+
+    result = im_tools.im_send_text("53127236531", text="hello")
+
+    assert result["ok"] is True
+    assert result["via"] == "browser_net"
+    assert captured["rewrite"]["content"] == {"text": "hello"}
+
+
+def test_rewrite_send_payload_preserves_browser_fields():
+    import static.Request_pb2 as RequestProto
+    from builder.proto import ProtoBuilder
+
+    base = ProtoBuilder.build_send_message_request(
+        FakeAuth(), "0:1:53127236531:2511699079608468", 753, "browser-ticket",
+        content={"aweType": 700, "type": 0, "richTextInfos": [], "text": "占位"},
+        message_type=7,
+    )
+    # 模拟浏览器抓到的 body：这几项和 Python 指纹不同，必须原样保留
+    base.headers["referer"] = ""
+    base.headers["browser_platform"] = "MacIntel"
+    base.headers["screen_width"] = "1440"
+    raw = base.SerializeToString()
+
+    out = im_tools.DouyinAPI.rewrite_send_payload(
+        raw,
+        content={"aweType": 700, "type": 0, "richTextInfos": [], "text": "hello"},
+        mentioned_users=[53127236531],
+        ref_msg_info={"referenced_message_id": 99, "hint": "引用"},
+        message_type=7,
+    )
+    req = RequestProto.Request()
+    req.ParseFromString(out)
+
+    assert "hello" in req.body.send_message_body.content
+    assert list(req.body.send_message_body.mentioned_users) == [53127236531]
+    assert req.body.send_message_body.ticket == "browser-ticket"
+    assert req.headers["browser_platform"] == "MacIntel"
+    assert req.headers["screen_width"] == "1440"
+    assert req.headers["referer"] == ""
+    # ref_msg_info 是字段 11，生成的 proto 里是 unknown，按原始字节确认
+    assert "引用".encode("utf-8") in out
+
+
+def test_im_send_text_uses_body_rewrite_for_mentions(monkeypatch):
     auth = FakeAuth()
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: auth)
     monkeypatch.setattr(
@@ -109,16 +185,48 @@ def test_im_send_text_skips_browser_for_mentions(monkeypatch):
         im_tools, "_browser_fallback_config",
         lambda: SimpleNamespace(im_browser_fallback=True),
     )
-    called = []
-    monkeypatch.setattr(im_tools, "_browser_send", lambda *a, **k: called.append(k))
+    captured = {}
+
+    def fake_browser(config, auth_, **kwargs):
+        captured.update(kwargs)
+        return {"ok": True, "body_replaced": True, "server_message_id": 789}
+
+    monkeypatch.setattr(im_tools, "_browser_send", fake_browser)
 
     result = im_tools.im_send_text(
         "53127236531", text="hello", mentions=[{"uid": "1", "name": "x"}]
     )
 
-    assert result["ok"] is False
-    assert result["browser_fallback"] == "skipped_rich_message"
-    assert not called
+    assert result["ok"] is True
+    assert result["via"] == "browser_net"
+    assert captured["rewrite"]["mentioned_users"] == [53127236531]
+
+
+def test_browser_send_retries_ui_when_cdp_unavailable(monkeypatch):
+    import mcp_server.im_browser as browser_mod
+
+    calls = []
+
+    class FakeSender:
+        def send_text(self, **kwargs):
+            calls.append(kwargs)
+            if kwargs.get("rewrite"):
+                return {"ok": False, "reason": "browser_net_unavailable",
+                        "error": "cdp down"}
+            return {"ok": True, "server_message_id": 111}
+
+    monkeypatch.setattr(browser_mod, "get_browser_sender", lambda _config: FakeSender())
+
+    result = im_tools._browser_send(
+        SimpleNamespace(im_browser_fallback=True), FakeAuth(), text="hello",
+        conversation_id="0:1:53127236531:2511699079608468",
+        rewrite={"content": {"text": "hello"}},
+    )
+
+    assert result["ok"] is True
+    assert len(calls) == 2
+    assert calls[0]["rewrite"] == {"content": {"text": "hello"}}
+    assert "rewrite" not in calls[1]
 
 
 def test_im_send_text_to_group_uses_group_name(monkeypatch):
