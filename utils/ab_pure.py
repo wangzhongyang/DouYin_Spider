@@ -251,6 +251,7 @@ class ABogusPureSigner:
             )
         self._fixed_rand_index = 0
         self.geo = GEO_VALUES if fixed else get_profile()["geo"]
+        self.platform = GEO_PLATFORM if fixed else get_profile()["platform"]
         self.offset_name = DUMP_BROWSER_NAME if fixed else browser_name(self.ua)
 
     def _now(self):
@@ -339,7 +340,7 @@ class ABogusPureSigner:
             L[67 + i] = b
         for i, b in enumerate(le_bytes(aid, 4)):
             L[71 + i] = b
-        geo_str = "|".join([str(v) for v in self.geo] + [GEO_PLATFORM])
+        geo_str = "|".join([str(v) for v in self.geo] + [self.platform])
         L[77] = str_to_bytes(geo_str)
         L[78] = len(L[77])
         L[79], L[80] = le_bytes(L[78], 2)
