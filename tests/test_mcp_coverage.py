@@ -50,10 +50,6 @@ LIVE_METHODS = {
 }
 
 
-# 浏览器私信兜底内部使用的 protobuf 工具，不通过 douyin_api_call 暴露。
-INTERNAL_METHODS = {"rewrite_send_payload"}
-
-
 def _api_methods() -> set[str]:
     """公开方法名；纯别名（send_text = send_msg 这类）只保留一份语义，直接跳过。"""
     members = {
@@ -73,7 +69,7 @@ def test_every_non_live_api_method_is_reachable():
     source = "\n".join(path.read_text() for path in TOOLS_DIR.glob("*.py"))
     referenced = set(re.findall(r"DouyinAPI\.([A-Za-z_]+)", source))
     whitelisted = set(READ_METHODS) | set(WRITE_METHODS)
-    missing = sorted(_api_methods() - LIVE_METHODS - referenced - whitelisted - INTERNAL_METHODS)
+    missing = sorted(_api_methods() - LIVE_METHODS - referenced - whitelisted)
     assert missing == [], f"接口端有、MCP 调不到：{missing}"
 
 
@@ -526,14 +522,14 @@ def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
             conversation_id=conversation_id, short_id=short_id,
             ticket=ticket, content=content, kwargs=kwargs,
         )
-        return True, {"status_code": 0, "send_status": 0}, {}
+        return True
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
         DouyinAPI, "resolve_conversation_ticket",
         staticmethod(lambda auth, short_id, conversation_type=1, conversation_id="", ticket="": "tk2"),
     )
-    monkeypatch.setattr(DouyinAPI, "send_msg_detail", staticmethod(fake_send))
+    monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation("g-1", "42", "回复", conversation_type=2)
     assert result["ok"] is True and result["conversation_type"] == 2
     assert captured == {
@@ -686,14 +682,14 @@ def test_im_send_text_to_conversation_forwards_mentions_and_reply(monkeypatch):
             conversation_id=conversation_id, short_id=short_id, ticket=ticket,
             content=content, kwargs=kwargs,
         )
-        return True, {"status_code": 0, "send_status": 0}, {}
+        return True
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
         DouyinAPI, "resolve_conversation_ticket",
         staticmethod(lambda *args, **kwargs: "tk"),
     )
-    monkeypatch.setattr(DouyinAPI, "send_msg_detail", staticmethod(fake_send))
+    monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation(
         "g-1", "42", "你好", conversation_type=2,
         mentions=[{"uid": "7", "name": "李四"}],

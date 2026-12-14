@@ -75,14 +75,6 @@ class MCPConfig:
     allowed_hosts: list[str]
     allowed_origins: list[str]
     log_level: str
-    # 私信 8610/8611 时的网页端兜底；默认关闭，避免没装 Patchright 的环境
-    # 在发送失败时又启动一个 Chrome。开启后 profile 默认在 datas/browser_profile。
-    im_browser_fallback: bool = False
-    im_browser_headless: bool = True
-    im_browser_profile: str = ""
-    im_browser_channel: str = "chrome"
-    im_browser_timeout: int = 120
-    im_browser_idle: int = 300
 
     @property
     def resource_url(self) -> str:
@@ -156,10 +148,4 @@ class MCPConfig:
             allowed_hosts=_env_list("MCP_ALLOWED_HOSTS", default_hosts),
             allowed_origins=_env_list("MCP_ALLOWED_ORIGINS", default_origins),
             log_level=_env("MCP_LOG_LEVEL", "INFO").upper(),
-            im_browser_fallback=_env_flag("MCP_IM_BROWSER_FALLBACK", False),
-            im_browser_headless=_env_flag("MCP_IM_BROWSER_HEADLESS", True),
-            im_browser_profile=_env("MCP_IM_BROWSER_PROFILE"),
-            im_browser_channel=_env("MCP_IM_BROWSER_CHANNEL", "chrome") or "chrome",
-            im_browser_timeout=_env_int("MCP_IM_BROWSER_TIMEOUT", 120),
-            im_browser_idle=_env_int("MCP_IM_BROWSER_IDLE", 300),
         )
