@@ -392,7 +392,10 @@ PC IM 的 `cipher_v2` 图片是 AES-256-GCM 密文，客户端可直接用 `skey
 
 > 群聊**现在可以收也可以发**：`im_conversations(conversation_type=2)` 拿群会话的
 > `conversation_id / conversation_short_id / ticket`，再用
-> `im_send_text_to_conversation(..., conversation_type=2)` 回复；ticket 留空会自动解析。
+> `im_send_text_to_conversation(...)` 回复；`conversation_type` 默认 0 会自动识别
+> 单聊/群聊（传 2 也兼容），传错类型或漏传都不会再卡在“取会话 ticket 失败”；
+> ticket 留空会自动按「会话详情 → 会话列表」解析。`im_send_sticker_to_conversation`
+> 和 `im_conversation_ticket` 同样支持自动识别。
 > 还可直接从 `im_listen_events` 的群消息事件里取 `conversation_id / conversation_short_id`。
 > 单聊的 `im_send_*`（按用户寻址）保持原样，内部仍是 `create_conversation(conversation_type=1)`。
 >
@@ -563,6 +566,7 @@ ingress:
 | 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
 | 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
 | 26/12/15 | - 定位私信 8610 根因：浏览器发送前会先提交 consistency action report 登记 client_message_id；纯 API 先发 AES-GCM 加密 report、再走既有 `message/send` 已实测送达。新增 `builder/im_report.py` 和可覆盖的 `DY_IM_REPORT_ACCESS_KEY`，不再需要浏览器模板 |
+| 26/12/15 | - 修复群聊发送“取会话 ticket 失败”：`im_send_text_to_conversation` / `im_send_sticker_to_conversation` / `im_conversation_ticket` 的 `conversation_type` 默认改为 0 自动识别（按会话详情/列表回查），传错类型也会自动纠正；新增 `DouyinAPI.resolve_conversation` 返回真实类型、short_id 和 ticket |
 
 ## 🤝 欢迎贡献 PR
 

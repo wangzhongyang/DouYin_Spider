@@ -67,21 +67,24 @@ def im_conversations(conversation_type: int = 1, cursor: str = "0", limit: int =
 
 
 @read_tool
-def im_conversation_ticket(conversation_short_id: str, conversation_type: int = 1,
+def im_conversation_ticket(conversation_short_id: str, conversation_type: int = 0,
                            conversation_id: str = "") -> dict:
     """取某个会话的 ticket（会话列表里没有或发送报 InvalidTicket 时用）。
 
+    返回真实 ``conversation_type`` / ``conversation_short_id`` / ``ticket``；
+    类型传 0（默认）会自动识别，传错也会按会话详情自动纠正。
+
     Args:
         conversation_short_id: 会话 short_id（im_conversations 返回）。
-        conversation_type: 1 单聊，2 群聊。
+        conversation_type: 0 自动（默认），1 单聊，2 群聊。
         conversation_id: 可选，会话 id；需要区分同 short_id 的会话时传。
     """
-    ticket = DouyinAPI.resolve_conversation_ticket(
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
         douyin_auth(), int(conversation_short_id),
-        conversation_type=int(conversation_type), conversation_id=conversation_id,
+        conversation_type=int(conversation_type or 0), conversation_id=conversation_id,
     )
-    return {"conversation_short_id": int(conversation_short_id),
-            "conversation_type": int(conversation_type), "ticket": ticket}
+    return {"conversation_short_id": short_id,
+            "conversation_type": ctype, "ticket": ticket}
 
 
 @read_tool
@@ -202,13 +205,13 @@ def im_send_text_to_conversation(
     conversation_id: str,
     conversation_short_id: str,
     text: str = "",
-    conversation_type: int = 1,
+    conversation_type: int = 0,
     ticket: str = "",
     mentions: list[dict] | None = None,
     emojis: list[str] | None = None,
     reply: dict | None = None,
 ) -> dict:
-    """向已存在的会话发文本消息（群聊用这个；conversation_type=2）。
+    """向已存在的会话发文本消息（单聊/群聊通用）。
 
     支持 @人、表情、引用回复，三者可组合：
     - mentions: [{"uid": "123", "name": "昵称"}]，uid 从 im_conversation_members 取；
@@ -220,13 +223,14 @@ def im_send_text_to_conversation(
       ``self`` 不传会按当前账号自动判断。
 
     会话标识直接取 im_conversations 或 im_listen_events 的返回；
-    ticket 留空会自动按「会话列表 → get_ticket」解析。
+    ticket 留空会自动按「会话详情 → 会话列表」解析。conversation_type 默认 0
+    自动识别，群聊不用手动传 2；传错类型也会按实际会话自动纠正。
 
     Args:
         conversation_id: 会话 id（群聊形如 "7710946258684363323"）。
         conversation_short_id: 会话 short_id。
         text: 消息正文。
-        conversation_type: 1 单聊，2 群聊。
+        conversation_type: 0 自动（默认），1 单聊，2 群聊。
         ticket: 可选的已取到的会话 ticket；留空自动获取。
         mentions: @ 的成员列表。
         emojis: 表情 token 列表。
@@ -234,17 +238,21 @@ def im_send_text_to_conversation(
     """
     auth = douyin_auth()
     short_id = int(conversation_short_id)
-    ctype = int(conversation_type)
+    ctype = int(conversation_type or 0)
     content, mentioned, ref_info = DouyinAPI.build_text_content(
         text, conversation_id=str(conversation_id),
         mentions=mentions, emojis=emojis, reply=reply, auth=auth,
     )
-    ticket = DouyinAPI.resolve_conversation_ticket(
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
         auth, short_id, conversation_type=ctype,
         conversation_id=str(conversation_id), ticket=ticket,
     )
     if not ticket:
-        raise RuntimeError("取会话 ticket 失败，无法发送")
+        raise RuntimeError(
+            f"取会话 ticket 失败，无法发送: conversation_id={conversation_id} "
+            f"conversation_short_id={conversation_short_id} "
+            f"conversation_type={conversation_type}"
+        )
     kwargs: dict = {"conversation_type": ctype}
     if mentioned:
         kwargs["mentioned_users"] = mentioned
@@ -299,11 +307,11 @@ def im_send_sticker_to_conversation(
     image_type: str = "gif",
     display_name: str = "",
     package_id: int = 0,
-    conversation_type: int = 1,
+    conversation_type: int = 0,
     ticket: str = "",
     awe_type: int = 0,
 ) -> dict:
-    """向已存在的会话发表情包（群聊用这个；conversation_type=2）。
+    """向已存在的会话发表情包（单聊/群聊通用）。
 
     表情元数据来自 ``sticker_favorites`` / ``im_listen_events``（type=5）：
     ``image_id``、``uri``、``url``、``width``、``height``、``image_type``、``package_id``。
@@ -319,20 +327,24 @@ def im_send_sticker_to_conversation(
         image_type: gif / webp。
         display_name: 显示名。
         package_id: 表情包 id。
-        conversation_type: 1 单聊，2 群聊。
+        conversation_type: 0 自动（默认），1 单聊，2 群聊。
         ticket: 可选会话 ticket；留空自动解析。
         awe_type: 510 消息贴纸（默认），501 GIF 面板表情；GIF 必须传 501，
             否则 PC 端显示“暂不支持该消息类型展示”。
     """
     auth = douyin_auth()
     short_id = int(conversation_short_id)
-    ctype = int(conversation_type)
-    ticket = DouyinAPI.resolve_conversation_ticket(
+    ctype = int(conversation_type or 0)
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
         auth, short_id, conversation_type=ctype,
         conversation_id=str(conversation_id), ticket=ticket,
     )
     if not ticket:
-        raise RuntimeError("取会话 ticket 失败，无法发送")
+        raise RuntimeError(
+            f"取会话 ticket 失败，无法发送: conversation_id={conversation_id} "
+            f"conversation_short_id={conversation_short_id} "
+            f"conversation_type={conversation_type}"
+        )
     kwargs = {"conversation_type": ctype}
     if awe_type:
         kwargs["awe_type"] = int(awe_type)

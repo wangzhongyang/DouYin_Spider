@@ -2612,31 +2612,119 @@ class DouyinAPI:
         }
 
     @staticmethod
+    def _infer_conversation_type(conversation_id: str) -> int:
+        """按 conversation_id 形态推断会话类型；判断不出返回 0。
+
+        单聊 id 固定是 ``0:1:my_uid:peer_uid``；群聊实测是纯数字（如
+        ``7710946258684363323``）。自动判断只用于 conversation_type=0/兼容
+        调用方漏传，真正类型仍以接口详情/列表返回为准。
+        """
+        text = str(conversation_id or "")
+        if text.startswith("0:1:"):
+            return 1
+        if text.startswith("0:2:") or text.isdigit():
+            return 2
+        return 0
+
+    @staticmethod
+    def _conversation_type_candidates(conversation_type: int,
+                                      conversation_id: str) -> list[int]:
+        requested = int(conversation_type or 0)
+        if requested not in (0, 1, 2):
+            raise ValueError("conversation_type 只能是 0（自动）/ 1（单聊）/ 2（群聊）")
+        if requested:
+            # 显式类型优先；查不到时回退另一种，兼容调用方漏传/传错类型。
+            return [requested, 2 if requested == 1 else 1]
+        inferred = DouyinAPI._infer_conversation_type(conversation_id)
+        if inferred:
+            return [inferred, 2 if inferred == 1 else 1]
+        return [1, 2]
+
+    @staticmethod
+    def resolve_conversation(auth, conversation_short_id: int, conversation_type: int = 0,
+                             conversation_id: str = "", ticket: str = "") -> tuple[int, int, str]:
+        """解析会话的真实类型、short_id 和 ticket。
+
+        ``conversation_type=0`` 时按 conversation_id 自动识别；显式传 1/2 时
+        优先该类型，查不到再回退另一种。返回 ``(conversation_type, short_id,
+        ticket)``，失败时 ticket 为空字符串。
+        """
+        short_id = int(conversation_short_id or 0)
+        target_id = str(conversation_id or "")
+        requested = int(conversation_type or 0)
+        candidates = DouyinAPI._conversation_type_candidates(requested, target_id)
+
+        # 调用方已有 ticket：先按 id 形态纠正明显传错的类型，避免“有 ticket
+        # 但 conversation_type 还是默认值”继续带着错类型发出去。
+        if ticket:
+            inferred = DouyinAPI._infer_conversation_type(target_id)
+            if inferred and inferred != requested:
+                if requested:
+                    logger.info(
+                        '会话类型自动纠正 conversation_id={} requested={} actual={}',
+                        target_id, requested, inferred,
+                    )
+                return inferred, short_id, ticket
+            if requested in (1, 2):
+                return requested, short_id, ticket
+
+        # conversation_id 是强标识，优先用 get_info_list 直接拿 short_id/ticket；
+        # 类型传错时该接口会失败，正好用候选类型逐个试。
+        if target_id:
+            for ctype in candidates:
+                resolved_short, resolved_ticket = DouyinAPI.get_conversation_ticket(
+                    auth, target_id, conversation_type=ctype,
+                )
+                if resolved_ticket:
+                    if requested and ctype != requested:
+                        logger.info(
+                            '会话类型自动纠正 conversation_id={} requested={} actual={}',
+                            target_id, requested, ctype,
+                        )
+                    return ctype, int(resolved_short or short_id or 0), resolved_ticket
+
+        # 没有 conversation_id（或详情接口失败）时退回会话列表匹配。
+        for ctype in candidates:
+            try:
+                listing = DouyinAPI.get_user_conversation_list(
+                    # 服务端对 limit=100 会返回空列表，50 实测正常
+                    auth, con_type=ctype, limit=50,
+                )
+            except Exception:
+                listing = {}
+            for item in (listing or {}).get("conversations", []):
+                item_id = str(item.get("conversation_id") or "")
+                item_short = int(item.get("conversation_short_id") or 0)
+                if target_id:
+                    if item_id != target_id:
+                        continue
+                elif short_id:
+                    if item_short != short_id:
+                        continue
+                else:
+                    continue
+                if item.get("ticket"):
+                    if requested and ctype != requested:
+                        logger.info(
+                            '会话类型自动纠正 conversation_id={} requested={} actual={}',
+                            target_id or item_id, requested, ctype,
+                        )
+                    return ctype, item_short or short_id, item["ticket"]
+
+        if ticket:
+            # 有 ticket 但类型未知且 id 形态判断不出：按旧默认回退单聊。
+            return (requested if requested in (1, 2) else 1), short_id, ticket
+        return (requested if requested in (1, 2) else 1), short_id, ""
+
+    @staticmethod
     def resolve_conversation_ticket(auth, conversation_short_id: int, conversation_type: int = 1,
                                     conversation_id: str = "", ticket: str = "") -> str:
-        """拿会话 ticket：优先调用方给的，其次会话列表，最后 get_info_list。"""
-        if ticket:
-            return ticket
-        try:
-            listing = DouyinAPI.get_user_conversation_list(
-                # 服务端对 limit=100 会返回空列表，50 实测正常
-                auth, con_type=conversation_type, limit=50,
-            )
-        except Exception:
-            listing = {}
-        for item in (listing or {}).get("conversations", []):
-            if int(item.get("conversation_short_id") or 0) != int(conversation_short_id):
-                continue
-            if conversation_id and str(item.get("conversation_id")) != str(conversation_id):
-                continue
-            if item.get("ticket"):
-                return item["ticket"]
-        if conversation_id:
-            _short_id, ticket = DouyinAPI.get_conversation_ticket(
-                auth, conversation_id, conversation_type=conversation_type,
-            )
-            return ticket or ""
-        return ""
+        """拿会话 ticket（兼容旧调用）：优先调用方给的，其次详情/会话列表。"""
+        _ctype, _short_id, ticket = DouyinAPI.resolve_conversation(
+            auth, conversation_short_id, conversation_type=conversation_type,
+            conversation_id=conversation_id, ticket=ticket,
+        )
+        return ticket
 
     @staticmethod
     def get_conversation_participants(auth, conversation_id: str, conversation_short_id: int,
@@ -3143,11 +3231,13 @@ class DouyinAPI:
         """发送群聊文本消息（Muse addition 2026-11-22，实测送达）。
 
         Group sends need conversation_type=2 plus the group conversation's
-        own ticket, fetched via get_conversation_ticket. The envelope patch
-        in ProtoBuilder.build_send_message_request applies as for 1:1.
+        own ticket. The envelope patch in ProtoBuilder.build_send_message_request
+        applies as for 1:1.
         """
-        short_id, ticket = DouyinAPI.get_conversation_ticket(
-            auth, group_conversation_id, conversation_type=2)
+        conversation_type, short_id, ticket = DouyinAPI.resolve_conversation(
+            auth, 0, conversation_type=2,
+            conversation_id=str(group_conversation_id),
+        )
         if not ticket:
             return False
         if isinstance(content, dict):
@@ -3161,7 +3251,7 @@ class DouyinAPI:
             }
         return DouyinAPI._send_message_raw(
             auth, str(group_conversation_id), short_id, ticket,
-            DouyinAPI.IM_TEXT, payload, conversation_type=2, **kwargs,
+            DouyinAPI.IM_TEXT, payload, conversation_type=conversation_type, **kwargs,
         )
 
 

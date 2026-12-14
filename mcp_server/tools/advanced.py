@@ -33,6 +33,7 @@ READ_METHODS = {
     "resolve_user_uid": DouyinAPI,
     "get_user_conversation_list": DouyinAPI,
     "get_conversation_ticket": DouyinAPI,
+    "resolve_conversation_ticket": DouyinAPI,
     "get_identity_security_token": DouyinAPI,
     "get_device_id": DouyinAPI,
     "get_user_follower_list": DouyinAPI,

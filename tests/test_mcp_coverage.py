@@ -402,6 +402,90 @@ def test_conversation_list_parses_group_fields(monkeypatch):
     }
 
 
+def test_resolve_conversation_autodetects_group_type(monkeypatch):
+    calls: list[tuple[str, int]] = []
+
+    def fake_ticket(auth, conversation_id, conversation_type=1, **kwargs):
+        calls.append((conversation_id, conversation_type))
+        if conversation_type == 2:
+            return 7710946258684363323, "ticket-group"
+        return None, None
+
+    monkeypatch.setattr(DouyinAPI, "get_conversation_ticket", staticmethod(fake_ticket))
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
+        object(), 7710946258684363323, conversation_type=0,
+        conversation_id="7710946258684363323",
+    )
+    assert (ctype, short_id, ticket) == (2, 7710946258684363323, "ticket-group")
+    assert calls == [("7710946258684363323", 2)]
+
+
+def test_resolve_conversation_corrects_wrong_explicit_type(monkeypatch):
+    calls: list[int] = []
+
+    def fake_ticket(auth, conversation_id, conversation_type=1, **kwargs):
+        calls.append(conversation_type)
+        return ((7710946258684363323, "ticket-group")
+                if conversation_type == 2 else (None, None))
+
+    monkeypatch.setattr(DouyinAPI, "get_conversation_ticket", staticmethod(fake_ticket))
+    ctype, _short_id, ticket = DouyinAPI.resolve_conversation(
+        object(), 7710946258684363323, conversation_type=1,
+        conversation_id="7710946258684363323",
+    )
+    assert ctype == 2 and ticket == "ticket-group"
+    assert calls == [1, 2]
+
+
+def test_resolve_conversation_falls_back_to_conversation_list(monkeypatch):
+    monkeypatch.setattr(
+        DouyinAPI, "get_conversation_ticket",
+        staticmethod(lambda *args, **kwargs: (None, None)),
+    )
+
+    def fake_list(auth, con_type=1, **kwargs):
+        if con_type == 2:
+            return {"conversations": [{
+                "conversation_id": "g-1",
+                "conversation_short_id": 42,
+                "conversation_type": 2,
+                "ticket": "ticket-list",
+            }]}
+        return {"conversations": []}
+
+    monkeypatch.setattr(DouyinAPI, "get_user_conversation_list", staticmethod(fake_list))
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
+        object(), 42, conversation_type=0, conversation_id="g-1",
+    )
+    assert (ctype, short_id, ticket) == (2, 42, "ticket-list")
+
+
+def test_resolve_conversation_existing_ticket_uses_id_shape(monkeypatch):
+    def fail_network(*args, **kwargs):
+        raise AssertionError("有 ticket 且能按 id 形态判断类型时不应发网络请求")
+
+    monkeypatch.setattr(DouyinAPI, "get_conversation_ticket", staticmethod(fail_network))
+    monkeypatch.setattr(DouyinAPI, "get_user_conversation_list", staticmethod(fail_network))
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
+        object(), 42, conversation_type=2, conversation_id="7710946258684363323",
+        ticket="ticket-given",
+    )
+    assert (ctype, short_id, ticket) == (2, 42, "ticket-given")
+
+
+def test_resolve_conversation_existing_ticket_corrects_wrong_type(monkeypatch):
+    def fail_network(*args, **kwargs):
+        raise AssertionError("有 ticket 且能按 id 形态判断类型时不应发网络请求")
+
+    monkeypatch.setattr(DouyinAPI, "get_conversation_ticket", staticmethod(fail_network))
+    monkeypatch.setattr(DouyinAPI, "get_user_conversation_list", staticmethod(fail_network))
+    ctype, short_id, ticket = DouyinAPI.resolve_conversation(
+        object(), 42, conversation_type=1, conversation_id="7710946258684363323",
+        ticket="ticket-given",
+    )
+    assert (ctype, short_id, ticket) == (2, 42, "ticket-given")
+
+
 def test_send_message_body_carries_conversation_type(monkeypatch):
     from builder.proto import ProtoBuilder as PB
 
@@ -526,8 +610,9 @@ def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
-        DouyinAPI, "resolve_conversation_ticket",
-        staticmethod(lambda auth, short_id, conversation_type=1, conversation_id="", ticket="": "tk2"),
+        DouyinAPI, "resolve_conversation",
+        staticmethod(lambda auth, short_id, conversation_type=0,
+                     conversation_id="", ticket="": (2, int(short_id), "tk2")),
     )
     monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation("g-1", "42", "回复", conversation_type=2)
@@ -541,11 +626,62 @@ def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
     }
 
 
+def test_im_send_text_to_conversation_autodetects_group_type(monkeypatch):
+    captured: dict = {}
+
+    def fake_resolve(auth, short_id, conversation_type=0, conversation_id="", ticket=""):
+        captured["resolve"] = {
+            "short_id": short_id, "conversation_type": conversation_type,
+            "conversation_id": conversation_id, "ticket": ticket,
+        }
+        return 2, 42, "tk-group"
+
+    def fake_send(auth, conversation_id, short_id, ticket, content, **kwargs):
+        captured.update(
+            conversation_id=conversation_id, short_id=short_id,
+            ticket=ticket, kwargs=kwargs,
+        )
+        return True
+
+    monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
+    monkeypatch.setattr(DouyinAPI, "resolve_conversation", staticmethod(fake_resolve))
+    monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
+    result = im_tools.im_send_text_to_conversation("g-1", "42", "群测试")
+    assert result["conversation_type"] == 2
+    assert captured["resolve"] == {
+        "short_id": 42, "conversation_type": 0,
+        "conversation_id": "g-1", "ticket": "",
+    }
+    assert captured["short_id"] == 42 and captured["ticket"] == "tk-group"
+    assert captured["kwargs"]["conversation_type"] == 2
+
+
+def test_im_conversation_ticket_returns_resolved_type(monkeypatch):
+    captured: dict = {}
+
+    def fake_resolve(auth, short_id, conversation_type=0, conversation_id="", ticket=""):
+        captured.update(
+            short_id=short_id, conversation_type=conversation_type,
+            conversation_id=conversation_id,
+        )
+        return 2, 99, "tk-group"
+
+    monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
+    monkeypatch.setattr(DouyinAPI, "resolve_conversation", staticmethod(fake_resolve))
+    result = im_tools.im_conversation_ticket("42")
+    assert result == {
+        "conversation_short_id": 99, "conversation_type": 2, "ticket": "tk-group",
+    }
+    assert captured == {
+        "short_id": 42, "conversation_type": 0, "conversation_id": "",
+    }
+
+
 def test_im_send_text_to_conversation_requires_ticket(monkeypatch):
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
-        DouyinAPI, "resolve_conversation_ticket",
-        staticmethod(lambda *args, **kwargs: ""),
+        DouyinAPI, "resolve_conversation",
+        staticmethod(lambda *args, **kwargs: (2, 42, "")),
     )
     with pytest.raises(RuntimeError):
         im_tools.im_send_text_to_conversation("g-1", "42", "回复", conversation_type=2)
@@ -686,8 +822,8 @@ def test_im_send_text_to_conversation_forwards_mentions_and_reply(monkeypatch):
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
-        DouyinAPI, "resolve_conversation_ticket",
-        staticmethod(lambda *args, **kwargs: "tk"),
+        DouyinAPI, "resolve_conversation",
+        staticmethod(lambda *args, **kwargs: (2, 42, "tk")),
     )
     monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation(
@@ -816,8 +952,8 @@ def test_im_send_sticker_to_conversation_forwards_metadata(monkeypatch):
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
-        DouyinAPI, "resolve_conversation_ticket",
-        staticmethod(lambda *args, **kwargs: "tk"),
+        DouyinAPI, "resolve_conversation",
+        staticmethod(lambda *args, **kwargs: (2, 42, "tk")),
     )
     monkeypatch.setattr(DouyinAPI, "send_sticker", staticmethod(fake_send_sticker))
     result = im_tools.im_send_sticker_to_conversation(
