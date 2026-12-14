@@ -104,6 +104,7 @@ def _parse_send_receipt(content: bytes) -> dict:
 import static.Response_pb2 as ResponseProto
 from builder.auth import DouyinAuth
 from builder.header import HeaderBuilder, HeaderType
+from builder.im_report import build_action_report_body
 from builder.params import Params
 from builder.proto import ProtoBuilder
 from utils.fingerprint import get_profile
@@ -2868,6 +2869,48 @@ class DouyinAPI:
         return token, device_id
 
     @staticmethod
+    def _send_im_action_report(auth, *, conversation_id, conversation_short_id,
+                               client_message_id, content, message_type):
+        """在 message/send 之前登记 client_message_id。
+
+        浏览器发送私信前会先请求 consistency action report；缺少这一步时
+        message/send 即使字段完整也会因为 client_message_id 未登记而返回
+        8610。这里用同一份加密逻辑（builder/im_report.py）在 API 里先补上。
+        """
+        params = {
+            'verifyFp': auth.cookie['s_v_web_id'],
+            'fp': auth.cookie['s_v_web_id'],
+        }
+        params['a_bogus'] = generate_a_bogus(
+            splice_url(params), host='www.douyin.com'
+        )
+        headers = HeaderBuilder().build(HeaderType.POST)
+        headers.set_header('accept', '*/*')
+        headers.set_header('content-type', 'application/json')
+        headers.set_referer('https://www.douyin.com/chat?isPopup=1')
+        headers.set_header('x-secsdk-csrf-token', 'DOWNGRADE')
+        headers.set_header('origin', 'https://www.douyin.com')
+        headers.set_header('priority', 'u=1, i')
+        body = build_action_report_body(
+            uid=auth.get_uid(),
+            conversation_id=conversation_id,
+            conversation_short_id=conversation_short_id,
+            client_message_id=client_message_id,
+            content=content,
+            message_type=message_type,
+        )
+        resp = requests.post(
+            'https://www.douyin.com/aweme/v1/im/consistency/action/report',
+            params=params, headers=headers.get(), cookies=auth.cookie,
+            data=body, verify=False,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f'私信 action report 提交失败: HTTP {resp.status_code}'
+            )
+        return resp
+
+    @staticmethod
     def _send_message_raw(auth, conversation_id, conversation_short_id, ticket,
                           message_type, content, *, ext=None,
                           mentioned_users=None, client_message_id=None,
@@ -2880,13 +2923,25 @@ class DouyinAPI:
         path ensures all message types receive the same current ticket-guard,
         identity-security and a_bogus parameters.
 
+        发送前先提交 consistency action report 登记本次 client_message_id，
+        再用既有 ProtoBuilder + HeaderBuilder 构造并发送 message/send。
+
         ``conversation_type`` 1 单聊 / 2 群聊；群聊必须传 2 且 ticket 属于该群。
         """
+        client_message_id = str(client_message_id or uuid.uuid4())
+        DouyinAPI._send_im_action_report(
+            auth,
+            conversation_id=conversation_id,
+            conversation_short_id=conversation_short_id,
+            client_message_id=client_message_id,
+            content=content,
+            message_type=message_type,
+        )
+        identity_token, identity_device_id = DouyinAPI.get_identity_security_token(auth)
         url = 'https://imapi.douyin.com/v1/message/send'
         headers = HeaderBuilder().build(HeaderType.PROTOBUF)
         headers.set_header('referer', 'https://www.douyin.com/')
         headers.with_bd('/v1/message/send', auth)
-        identity_token, identity_device_id = DouyinAPI.get_identity_security_token(auth)
         requestProto = ProtoBuilder.build_send_message_request(
             auth, conversation_id, conversation_short_id, ticket,
             content=content, message_type=message_type, ext=ext,
@@ -2912,13 +2967,10 @@ class DouyinAPI:
         receipt = _parse_send_receipt(resp.content)
         # message=OK 只代表请求被受理；真正的投递结果在 body.100 里：
         # 成功带 server_message_id 且 status_code=0，失败可能仍 message=OK，
-        # 但 status_code 非 0（7911=系统繁忙、8610=服务端风控/消息校验未过），
-        # 必须按状态码判断。8610 在 2026-12-10 实测是**临时性**风控状态：
-        # 相同代码在 21:35-22:26 全部失败，间隔一段时间后 23:09 恢复，
-        # 和 a_bogus / msToken / UA / dtrait / WS 通道都无关，别在请求参数上
-        # 反复试；隔一段时间再发即可。2026-12-12 直接走 frontier WS 发
-        # cmd=100 返回 8611 / send_status=3，同样不投递，进一步确认风控在
-        # 消息校验层，换通道没有用。
+        # 但 status_code 非 0（7911=系统繁忙、8610=消息校验未过），必须按状态码
+        # 判断。2026-12-15 实测 8610 的直接原因是缺少发送前的 consistency
+        # action report（client_message_id 未登记），不是请求头/Cookie/TLS；
+        # report 已在 _send_message_raw 里先提交。
         accepted = resp_json.get('message') == 'OK'
         delivered = accepted and receipt['status_code'] == 0
         envelope = (f"build={requestProto.build_number} "

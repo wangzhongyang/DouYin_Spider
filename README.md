@@ -320,36 +320,41 @@ MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份
 | detail JSON `status_code` | 业务错误码；2026-12-10 这次是 **8610** |
 | detail JSON `tips` | 可读提示；这次为空 |
 
-2026-12-10 实测时间线：
+**2026-12-15 已定位根因：缺少发送前的 consistency action report。**
 
-- 14:22–19:51：同一套代码 17 次发送成功（单聊/群聊都有）
-- 21:35–22:26：全部返回 `8610 / check_code=2 / send_status=3`，期间网页 UI 仍可发送
-- 23:09：**未改任何发送代码**，再次发送成功
+浏览器在每条 `message/send` 之前会先请求：
 
-这期间做过的对照（均不能稳定复现 8610，说明不是请求字段问题）：
+```
+POST https://www.douyin.com/aweme/v1/im/consistency/action/report
+```
 
-- 原样重放网页成功请求（相同 URL / a_bogus / body / 请求头 / 浏览器 Cookie，
-  并使用 Chrome TLS 指纹）→ 8610
-- 用网页现取的 `identity_security_token`，在浏览器里用 XHR 发我们构造的 body
-  → 8610
-- 去掉/改写 `msToken`、`a_bogus` 输入、`Origin`/`sec-fetch`、UA、dtrait、
-  client-data、`client_message_id` → 仍是 8610
-- 当前 PC 网页版 `pcim` 的 `webSocketLevel=PushOnly`，发送前会 `forceHttp=true`；
-  WS 只用于收推送和 `hi` 心跳，消息发送走 HTTP `/v1/message/send`。不要为了
-  绕 8610 去实现 WS 发送。
+body 是 `{"access_key": "...", "payload": "<base64>"}`，payload 加密内容里包含
+本次消息的 `conversation_id` / `conversation_short_id` / **`client_message_id`**
+/ `content_md5` / `msg_type`。服务端先登记这个 client_message_id，后面的
+`message/send` 才会通过消息校验。
 
-2026-12-12 进一步绕过 PC SDK 直接向 frontier WS 发了
-`PushFrame{service=5, method=1, payloadType="pb", payload=Request(cmd=100)}`：
-服务端确实回了 `cmd=100` 回执，但业务码是 **8611**、`send_status=3`、
-`check_code=2`，同样没有 `server_message_id`、消息不投递。PC SDK 的
-`SendMsgHandler.forceHttp()` 也硬编码返回 `true`（`webSocketLevel` 只影响
-读命令）。所以 **WS 不是 8610 的绕过方案**，风控在消息校验层，和
-HTTP/WS 通道无关。
+实测证据：
 
-结论：8610/8611 是**服务端临时风控 / 消息校验状态**，不是签名或字段拼错，
-也不是 WS/HTTP 通道问题。遇到时降低发送频率、隔一段时间再试；不要在参数上
-连续试，频繁重试可能延长风控时间。回执解析会把 `send_status` 和业务
-`status_code` 分开记录，方便下次对照。
+- 只拦截 `message/send`、让 report 正常发出 → 同一条 send 请求原样回放成功；
+- 把 report 也拦掉 → **URL / headers / Cookie / body 完全不变也返回 8610**；
+- 新 client_message_id 不先 report → 8610；先按同样格式补 report → 旧
+  `ProtoBuilder` / `HeaderBuilder` 构造的请求直接送达。
+
+因此现在的发送链路是：**action report → identity_security_token →
+`message/send`**，统一在 `DouyinAPI._send_message_raw` 里完成；文本、图片、
+视频、文件、表情、分享卡片、群聊都走同一条路径，不再使用浏览器模板。
+
+report 加密参数（页面 action manager 实录）：
+
+- key = `md5(access_key + "#" + uid)` 的 32 个 ASCII 字符
+- AES-GCM，12 字节随机 IV，payload = `base64(iv + ciphertext + tag)`
+- access_key 默认取当前页面值，可用 `DY_IM_REPORT_ACCESS_KEY` 覆盖
+
+> 之前关于“TLS/HTTP2 指纹、Cookie 设备不一致、dtrait、bd-ticket client-data
+> 是 8610 根因”的判断均已作废：它们不是阻塞点，问题在发送前少了 report。
+
+8610/8611 仍然表示**未投递**。如果 report 请求失败，代码会直接抛错，不会再
+发一条注定 8610 的 send。WS 直发 `cmd=100` 仍返回 8611，WS 不是绕过方案。
 
 #### 私信接收（WebSocket 推送）
 
@@ -557,6 +562,7 @@ ingress:
 | 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
 | 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
 | 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
+| 26/12/15 | - 定位私信 8610 根因：浏览器发送前会先提交 consistency action report 登记 client_message_id；纯 API 先发 AES-GCM 加密 report、再走既有 `message/send` 已实测送达。新增 `builder/im_report.py` 和可覆盖的 `DY_IM_REPORT_ACCESS_KEY`，不再需要浏览器模板 |
 
 ## 🤝 欢迎贡献 PR
 
