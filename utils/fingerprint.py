@@ -69,16 +69,23 @@ def get_profile() -> dict[str, str]:
             # Chrome 151 truth from the live login capture / user's curl.
             # Keep the brand order and GREASE token exactly as emitted by the
             # browser; this header is present on both passport and mssdk XHRs.
-            "sec_ch_ua": (f'"Google Chrome";v="{major}", "Chromium";v="{major}", '
-                          f'"Not(A:Brand";v="24"'),
-            "sec_ch_ua_platform": '"Windows"',
+            "sec_ch_ua": _env(
+                "sec_ch_ua",
+                f'"Google Chrome";v="{major}", "Chromium";v="{major}", '
+                f'"Not(A:Brand";v="24"',
+            ),
+            "sec_ch_ua_platform": _env("sec_ch_ua_platform", '"Windows"'),
             "browser_name": "Chrome",
             "browser_version": _env("browser_version", _DEFAULTS["browser_version"]),
             "engine_name": "Blink",
             "engine_version": _env("engine_version", _DEFAULTS["engine_version"]),
-            "os_name": "Windows",
-            "os_version": "10",
-            "platform": "Win32",
+            "os_name": _env("os_name", "Windows"),
+            "os_version": _env("os_version", "10"),
+            "platform": _env("platform", "Win32"),
+            "pc_libra_divert": _env("pc_libra_divert", "Windows"),
+            # 主站接口的 support_dash 默认 1；Mac Chrome 实录为 0，可用
+            # DY_FP_SUPPORT_DASH=0 覆盖。live 接口仍单独固定 0。
+            "support_dash": _env("support_dash", "1"),
             "cpu_core_num": _env("cpu_core_num", _DEFAULTS["cpu_core_num"]),
             "device_memory": _env("device_memory", _DEFAULTS["device_memory"]),
             "webgl_vendor": _env("webgl_vendor", _DEFAULTS["webgl_vendor"]),

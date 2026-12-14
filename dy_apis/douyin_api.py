@@ -305,9 +305,9 @@ class DouyinAPI:
         params.add_param("from_user_page", '0' if (_own and _own == user_id) else '1')
         params.add_param("update_version_code", '170400')
         params.add_param("pc_client_type", '1')
-        params.add_param("pc_libra_divert", 'Windows')
+        params.add_param("pc_libra_divert", get_profile()["pc_libra_divert"])
         params.add_param("support_h265", '1')
-        params.add_param("support_dash", '1')
+        params.add_param("support_dash", get_profile()["support_dash"])
         params.add_param("cpu_core_num", get_profile()["cpu_core_num"])
         params.add_param("version_code", '290100')
         params.add_param("version_name", '29.1.0')
@@ -315,14 +315,14 @@ class DouyinAPI:
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("browser_online", 'true')
         params.add_param("engine_name", 'Blink')
         params.add_param("engine_version", get_profile()["engine_version"])
-        params.add_param("os_name", 'Windows')
-        params.add_param("os_version", '10')
+        params.add_param("os_name", get_profile()["os_name"])
+        params.add_param("os_version", get_profile()["os_version"])
         params.add_param("device_memory", get_profile()["device_memory"])
         params.add_param("platform", 'PC')
         params.add_param("downlink", '10')
@@ -763,9 +763,9 @@ class DouyinAPI:
         params.add_param("pc_search_top_1_params", '{"enable_ai_search_top_1":1}')
         params.add_param("update_version_code", '170400')
         params.add_param("pc_client_type", '1')
-        params.add_param("pc_libra_divert", 'Windows')
+        params.add_param("pc_libra_divert", get_profile()["pc_libra_divert"])
         params.add_param("support_h265", '1')
-        params.add_param("support_dash", '1')
+        params.add_param("support_dash", get_profile()["support_dash"])
         params.add_param("cpu_core_num", get_profile()["cpu_core_num"])
         params.add_param("version_code", '170400')
         params.add_param("version_name", '17.4.0')
@@ -773,14 +773,14 @@ class DouyinAPI:
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("browser_online", 'true')
         params.add_param("engine_name", 'Blink')
         params.add_param("engine_version", get_profile()["engine_version"])
-        params.add_param("os_name", 'Windows')
-        params.add_param("os_version", '10')
+        params.add_param("os_name", get_profile()["os_name"])
+        params.add_param("os_version", get_profile()["os_version"])
         params.add_param("device_memory", get_profile()["device_memory"])
         params.add_param("platform", 'PC')
         params.add_param("downlink", '10')
@@ -1368,7 +1368,7 @@ class DouyinAPI:
         params.add_param("item_ids", aweme_id)
         params.add_param("item_type", "2")
         params.add_param("move_collects_list", collect_id)
-        params.add_param("os_name", "Windows")
+        params.add_param("os_name", get_profile()["os_name"])
         params.add_param("os_version", get_profile()["os_version"])
         params.add_param("pc_client_type", "1")
         params.add_param("platform", "PC")
@@ -1429,7 +1429,7 @@ class DouyinAPI:
         params.add_param("from_collects_id", collect_id)
         params.add_param("item_ids", aweme_id)
         params.add_param("item_type", "2")
-        params.add_param("os_name", "Windows")
+        params.add_param("os_name", get_profile()["os_name"])
         params.add_param("os_version", get_profile()["os_version"])
         params.add_param("pc_client_type", "1")
         params.add_param("platform", "PC")
@@ -1586,9 +1586,9 @@ class DouyinAPI:
         params.add_param("is_top", '1')
         params.add_param("pc_client_type", '1')
         # 实录里这个接口特有两个 webcast 字段，位置在 pc_client_type 之后
-        params.add_param("pc_libra_divert", 'Windows')
+        params.add_param("pc_libra_divert", get_profile()["pc_libra_divert"])
         params.add_param("support_h265", '1')
-        params.add_param("support_dash", '1')
+        params.add_param("support_dash", get_profile()["support_dash"])
         params.add_param("webcast_sdk_version", '170400')
         params.add_param("webcast_version_code", '170400')
         params.add_param("version_code", '170400')
@@ -1597,14 +1597,14 @@ class DouyinAPI:
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("browser_online", 'true')
         params.add_param("engine_name", 'Blink')
         params.add_param("engine_version", get_profile()["engine_version"])
-        params.add_param("os_name", 'Windows')
-        params.add_param("os_version", '10')
+        params.add_param("os_name", get_profile()["os_name"])
+        params.add_param("os_version", get_profile()["os_version"])
         params.add_param("cpu_core_num", get_profile()["cpu_core_num"])
         params.add_param("device_memory", get_profile()["device_memory"])
         params.add_param("platform", 'PC')
@@ -1889,8 +1889,8 @@ class DouyinAPI:
             ('browser_platform', profile['platform']),
             ('browser_name', profile['browser_name']),
             ('browser_version', profile['browser_version']),
-            ('os_name', 'Windows'),
-            ('os_version', '10'),
+            ('os_name', profile['os_name']),
+            ('os_version', profile['os_version']),
         ):
             params.add_param(key, value)
         for key, value in endpoint_params:
@@ -2161,7 +2161,7 @@ class DouyinAPI:
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("room_id", room_id)
@@ -2202,7 +2202,7 @@ class DouyinAPI:
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("room_id", str(room_id))
@@ -2250,9 +2250,9 @@ class DouyinAPI:
                 ('source', source),
                 ('update_version_code', '170400'),
                 ('pc_client_type', '1'),
-                ('pc_libra_divert', 'Windows'),
+                ('pc_libra_divert', get_profile()['pc_libra_divert']),
                 ('support_h265', '1'),
-                ('support_dash', '1'),
+                ('support_dash', get_profile()['support_dash']),
                 ('cpu_core_num', get_profile()['cpu_core_num']),
                 ('version_code', '170400'),
                 ('version_name', '17.4.0'),
@@ -2260,14 +2260,14 @@ class DouyinAPI:
                 ('screen_width', get_profile()['screen_width']),
                 ('screen_height', get_profile()['screen_height']),
                 ('browser_language', 'zh-CN'),
-                ('browser_platform', 'Win32'),
+                ('browser_platform', get_profile()['platform']),
                 ('browser_name', get_profile()['browser_name']),
                 ('browser_version', get_profile()['browser_version']),
                 ('browser_online', 'true'),
                 ('engine_name', 'Blink'),
                 ('engine_version', get_profile()['engine_version']),
-                ('os_name', 'Windows'),
-                ('os_version', '10'),
+                ('os_name', get_profile()['os_name']),
+                ('os_version', get_profile()['os_version']),
                 ('device_memory', get_profile()['device_memory']),
                 ('platform', 'PC'),
                 ('downlink', '10'),
@@ -2397,24 +2397,24 @@ class DouyinAPI:
         params.add_param("aid", '6383')
         params.add_param("channel", 'channel_pc_web')
         params.add_param("pc_client_type", '1')
-        params.add_param("pc_libra_divert", 'Windows')
+        params.add_param("pc_libra_divert", get_profile()["pc_libra_divert"])
         params.add_param("update_version_code", '170400')
         params.add_param("support_h265", '1')
-        params.add_param("support_dash", '1')
+        params.add_param("support_dash", get_profile()["support_dash"])
         params.add_param("version_code", '170400')
         params.add_param("version_name", '17.4.0')
         params.add_param("cookie_enabled", 'true')
         params.add_param("screen_width", get_profile()["screen_width"])
         params.add_param("screen_height", get_profile()["screen_height"])
         params.add_param("browser_language", 'zh-CN')
-        params.add_param("browser_platform", 'Win32')
+        params.add_param("browser_platform", get_profile()["platform"])
         params.add_param("browser_name", get_profile()["browser_name"])
         params.add_param("browser_version", get_profile()["browser_version"])
         params.add_param("browser_online", 'true')
         params.add_param("engine_name", 'Blink')
         params.add_param("engine_version", get_profile()["engine_version"])
-        params.add_param("os_name", 'Windows')
-        params.add_param("os_version", '10')
+        params.add_param("os_name", get_profile()["os_name"])
+        params.add_param("os_version", get_profile()["os_version"])
         params.add_param("cpu_core_num", get_profile()["cpu_core_num"])
         params.add_param("device_memory", get_profile()["device_memory"])
         params.add_param("platform", 'PC')

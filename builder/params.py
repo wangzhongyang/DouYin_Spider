@@ -18,6 +18,8 @@ class Params:
         字段与顺序按浏览器实测（2026-08-15）对齐：`pc_client_type` 后面紧跟
         `pc_libra_divert` / `support_h265` / `support_dash` / `cpu_core_num`，
         `device_memory` 挪到 `os_version` 之后。缺这几个会被部分接口静默拒绝。
+        `support_dash` 默认 1；Mac Chrome 实录是 0，可用 `DY_FP_SUPPORT_DASH=0`
+        覆盖，和 `pc_libra_divert` / `platform` 一起切。
 
         传了 `auth` 就顺带把 `webid` / `uifid` / `verifyFp` / `fp` 也补上 ——
         2026-08-16 抓 44 个主站接口统计，这四个的出现率分别是
@@ -36,9 +38,9 @@ class Params:
             'channel': 'channel_pc_web',
             'update_version_code': '170400',
             'pc_client_type': '1',
-            'pc_libra_divert': 'Windows',
+            'pc_libra_divert': get_profile()["pc_libra_divert"],
             'support_h265': '1',
-            'support_dash': '1',
+            'support_dash': get_profile()["support_dash"],
             'cpu_core_num': get_profile()["cpu_core_num"],
             'version_code': version_code,
             'version_name': version_name,
@@ -46,14 +48,14 @@ class Params:
             'screen_width': get_profile()["screen_width"],
             'screen_height': get_profile()["screen_height"],
             'browser_language': 'zh-CN',
-            'browser_platform': 'Win32',
+            'browser_platform': get_profile()["platform"],
             'browser_name': get_profile()["browser_name"],
             'browser_version': get_profile()["browser_version"],
             'browser_online': 'true',
             'engine_name': 'Blink',
             'engine_version': get_profile()["engine_version"],
-            'os_name': 'Windows',
-            'os_version': '10',
+            'os_name': get_profile()["os_name"],
+            'os_version': get_profile()["os_version"],
             'device_memory': get_profile()["device_memory"],
             'platform': 'PC',
             'downlink': '10',
@@ -92,14 +94,15 @@ class Params:
 
         - `version_code` / `version_name` 是直播 SDK 的 `320100` / `32.1.0`
           （主站那批是 `170400` / `17.4.0`）
-        - `support_dash` 是 `0`（主站是 `1`）
+        - `support_dash` 是 `0`（主站默认 `1`；Mac 实录主站也是 `0`，
+          由 `DY_FP_SUPPORT_DASH` 控制）
         - `round_trip_time` 实录是 `50`（主站是 `0`）
         - `cpu_core_num` 紧跟 `support_dash`，而主站是排在 `os_version` 之后
         """
         params = {
             'update_version_code': '170400',
             'pc_client_type': '1',
-            'pc_libra_divert': 'Windows',
+            'pc_libra_divert': get_profile()["pc_libra_divert"],
             'support_h265': '1',
             'support_dash': '0',
             'cpu_core_num': get_profile()["cpu_core_num"],
@@ -109,14 +112,14 @@ class Params:
             'screen_width': get_profile()["screen_width"],
             'screen_height': get_profile()["screen_height"],
             'browser_language': 'zh-CN',
-            'browser_platform': 'Win32',
+            'browser_platform': get_profile()["platform"],
             'browser_name': get_profile()["browser_name"],
             'browser_version': get_profile()["browser_version"],
             'browser_online': 'true',
             'engine_name': 'Blink',
             'engine_version': get_profile()["engine_version"],
-            'os_name': 'Windows',
-            'os_version': '10',
+            'os_name': get_profile()["os_name"],
+            'os_version': get_profile()["os_version"],
             'device_memory': get_profile()["device_memory"],
             'platform': 'PC',
             'downlink': '10',
@@ -138,7 +141,7 @@ class Params:
             'screen_width': get_profile()["screen_width"],
             'screen_height': get_profile()["screen_height"],
             'browser_language': 'zh-CN',
-            'browser_platform': 'Win32',
+            'browser_platform': get_profile()["platform"],
             'browser_name': 'Mozilla',
             'browser_version': get_profile()["ua"].replace('Mozilla/', '', 1),
             'browser_online': 'true',

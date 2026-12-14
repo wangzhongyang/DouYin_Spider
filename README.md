@@ -166,6 +166,59 @@ pip install -r requirements.txt
 
 把 Console 打印的 `DY_DTRAIT_BLOB` 值复制到 `.env`。不要复制完整 Cookie 或 `x-tt-session-dtrait` 外层密文；外层头会由项目按当前路径和时间重新生成。
 
+### 浏览器设备指纹（换机 / Mac）
+
+`utils/fingerprint.py` 的默认档案是 Windows + Chrome 155。换设备时用 `DY_FP_*` 覆盖，保证 UA、`sec-ch-ua`、query 参数、`a_bogus` 和 Cookie 里的 `stream_recommend_feed_params` 是同一套设备；否则同一请求里会出现 Windows/Mac 两套值。
+
+常用变量：
+
+| 变量 | 含义 | Windows 默认 |
+|---|---|---|
+| `DY_FP_UA` | 完整 User-Agent | Windows Chrome 155 |
+| `DY_FP_BROWSER_VERSION` / `DY_FP_ENGINE_VERSION` | 浏览器 / Blink 版本 | `155.0.0.0` |
+| `DY_FP_PLATFORM` | `navigator.platform` | `Win32` |
+| `DY_FP_OS_NAME` / `DY_FP_OS_VERSION` | query 里的 `os_name` / `os_version` | `Windows` / `10` |
+| `DY_FP_PC_LIBRA_DIVERT` | query 里的 `pc_libra_divert` | `Windows` |
+| `DY_FP_SEC_CH_UA` / `DY_FP_SEC_CH_UA_PLATFORM` | `sec-ch-ua*` 请求头 | Windows 品牌串 / `"Windows"` |
+| `DY_FP_SCREEN_WIDTH` / `DY_FP_SCREEN_HEIGHT` | 屏幕逻辑分辨率 | `2560` / `1440` |
+| `DY_FP_INNER_*` / `DY_FP_OUTER_*` / `DY_FP_AVAIL_*` | `a_bogus` 窗口几何 | 见 `utils/fingerprint.py` |
+| `DY_FP_CPU_CORE_NUM` / `DY_FP_DEVICE_MEMORY` | 核数 / 内存 GB | `20` / `32` |
+| `DY_FP_WEBGL_VENDOR` / `DY_FP_WEBGL_RENDERER` | WebGL 厂商 / 渲染器 | Windows NVIDIA |
+| `DY_FP_ACCEPT_LANGUAGE` | 请求头语言 | `zh-CN,zh;q=0.9,...` |
+| `DY_FP_SUPPORT_DASH` | 主站 `support_dash` | `1`（Mac 实录为 `0`） |
+| `DY_FP_ARCHITECTURE` | 登录 Cookie 的 `architecture` | `amd64`（Mac M 系列用 `arm`） |
+
+Mac 示例（本机 Mac mini M2 / Chrome 158，值来自 Chrome CDP 实录）：
+
+```dotenv
+DY_FP_UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36'
+DY_FP_BROWSER_VERSION='158.0.0.0'
+DY_FP_ENGINE_VERSION='158.0.0.0'
+DY_FP_PLATFORM='MacIntel'
+DY_FP_OS_NAME='Mac OS'
+DY_FP_OS_VERSION='10.15.7'
+DY_FP_PC_LIBRA_DIVERT='Mac'
+DY_FP_SUPPORT_DASH='0'
+DY_FP_SEC_CH_UA='"Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"'
+DY_FP_SEC_CH_UA_PLATFORM='"macOS"'
+DY_FP_ACCEPT_LANGUAGE='zh-CN,zh;q=0.9'
+DY_FP_CPU_CORE_NUM='8'
+DY_FP_DEVICE_MEMORY='16'
+DY_FP_SCREEN_WIDTH='1440'
+DY_FP_SCREEN_HEIGHT='2560'
+DY_FP_INNER_WIDTH='1440'
+DY_FP_INNER_HEIGHT='2363'
+DY_FP_OUTER_WIDTH='1440'
+DY_FP_OUTER_HEIGHT='2450'
+DY_FP_AVAIL_WIDTH='1440'
+DY_FP_AVAIL_HEIGHT='2450'
+DY_FP_WEBGL_VENDOR='Google Inc. (Apple)'
+DY_FP_WEBGL_RENDERER='ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)'
+DY_FP_ARCHITECTURE='arm'
+```
+
+只改 UA 不改 `platform/os_name/pc_libra_divert` 会造成请求内部自相矛盾；换机时这几项要一起改。Mac 的 dtrait blob 仍需按上面「写接口的 dtrait 配置」从同一台机器抓取。
+
 
 
 ### 🚀运行项目
@@ -567,6 +620,7 @@ ingress:
 | 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
 | 26/12/15 | - 定位私信 8610 根因：浏览器发送前会先提交 consistency action report 登记 client_message_id；纯 API 先发 AES-GCM 加密 report、再走既有 `message/send` 已实测送达。新增 `builder/im_report.py` 和可覆盖的 `DY_IM_REPORT_ACCESS_KEY`，不再需要浏览器模板 |
 | 26/12/15 | - 修复群聊发送“取会话 ticket 失败”：`im_send_text_to_conversation` / `im_send_sticker_to_conversation` / `im_conversation_ticket` 的 `conversation_type` 默认改为 0 自动识别（按会话详情/列表回查），传错类型也会自动纠正；新增 `DouyinAPI.resolve_conversation` 返回真实类型、short_id 和 ticket |
+| 26/12/15 | - 设备指纹支持整组切 Mac：`DY_FP_*` 覆盖 UA / `platform` / `os_name` / `pc_libra_divert` / `sec-ch-ua` / 屏幕 / WebGL / CPU 内存等，`Params`、`ProtoBuilder`、`a_bogus` 不再硬编码 `Win32`/`Windows`；本机 Mac mini M2 + Chrome 158 实测私信发送 `status_code=0`。默认值仍是 Windows，不影响未配置的机器 |
 
 ## 🤝 欢迎贡献 PR
 
