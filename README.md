@@ -417,6 +417,11 @@ MCP_IM_BROWSER_IDLE=300             # 空闲多少秒关闭浏览器，释放内
 - Patchright 的 `add_init_script` / `Page.addScriptToEvaluateOnNewDocument`
   实测都不执行；需要运行时注入或 Fetch 拦截时必须用裸 CDP 会话
   （`context.new_cdp_session(page)` 可用）。
+- 2026-12-14 继续验证纯 API：换 Mac UA / CH-UA / MacIntel / 1440x2560，
+  再抓浏览器新鲜的 `x-tt-session-dtrait`，去掉 `bd-ticket-guard-client-data`
+  并改 `sign-type=0`，仍然 8610。差异已经下沉到 Chrome 的 TLS/HTTP2
+  指纹/连接身份，**不是 UA、屏幕或 dtrait 字段能解决的**，不要再在这几个
+  字段上反复试。
 
 限制：兜底依赖本机 Chrome 和 profile 登录态；profile 失效、验证码、网页改版
 都会让它失败。它不是“永久绕过风控”，只是把 API 侧的 8610/8611 换成网页端
