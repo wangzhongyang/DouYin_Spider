@@ -486,6 +486,34 @@ def test_resolve_conversation_existing_ticket_corrects_wrong_type(monkeypatch):
     assert (ctype, short_id, ticket) == (2, 42, "ticket-given")
 
 
+def test_send_group_msg_uses_resolved_type_and_short_id(monkeypatch):
+    captured: dict = {}
+
+    def fake_raw(auth, conversation_id, short_id, ticket, message_type, content, **kwargs):
+        captured.update(
+            conversation_id=conversation_id, short_id=short_id, ticket=ticket,
+            message_type=message_type, content=content, kwargs=kwargs,
+        )
+        return True
+
+    monkeypatch.setattr(
+        DouyinAPI, "resolve_conversation",
+        staticmethod(lambda *args, **kwargs: (2, 42, "tk-group")),
+    )
+    monkeypatch.setattr(DouyinAPI, "_send_message_raw", staticmethod(fake_raw))
+    assert DouyinAPI.send_group_msg(object(), "7710946258684363323", "群消息") is True
+    assert captured == {
+        "conversation_id": "7710946258684363323",
+        "short_id": 42,
+        "ticket": "tk-group",
+        "message_type": DouyinAPI.IM_TEXT,
+        "content": {
+            "aweType": 700, "type": 0, "richTextInfos": [], "text": "群消息",
+        },
+        "kwargs": {"conversation_type": 2},
+    }
+
+
 def test_send_message_body_carries_conversation_type(monkeypatch):
     from builder.proto import ProtoBuilder as PB
 
