@@ -6,11 +6,125 @@
 """
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from dy_apis.douyin_api import DouyinAPI
 
-from ._common import douyin_auth, read_tool, write_tool
+from ._common import active_runtime, douyin_auth, read_tool, write_tool
+
+
+def _browser_fallback_config():
+    """只有显式开启且当前进程已注册配置时才返回 config。"""
+    runtime = active_runtime()
+    if not runtime:
+        return None
+    config = runtime[0]
+    if not getattr(config, "im_browser_fallback", False):
+        return None
+    return config
+
+
+def _is_message_check_failure(receipt: dict) -> bool:
+    """8610/8611 + send_status=3 且没有 server_message_id：明确未投递。"""
+    return (
+        int(receipt.get("status_code") or 0) in (8610, 8611)
+        and int(receipt.get("send_status") or 0) == 3
+        and not receipt.get("server_message_id")
+    )
+
+
+def _peer_uid(conversation_id: str) -> str:
+    """单聊 conversation_id 形如 0:1:<peer_uid>:<self_uid>。"""
+    parts = str(conversation_id or "").split(":")
+    if len(parts) >= 4 and parts[0] == "0" and parts[1] == "1":
+        return parts[2]
+    return ""
+
+
+def _group_name(auth, conversation_id: str) -> str:
+    try:
+        listing = DouyinAPI.get_user_conversation_list(auth, con_type=2, limit=50)
+    except Exception:
+        return ""
+    for item in (listing or {}).get("conversations", []):
+        if str(item.get("conversation_id")) == str(conversation_id):
+            return str(item.get("name") or "")
+    return ""
+
+
+def _confirm_browser_delivery(auth, *, text: str, conversation_id: str,
+                              before_seq: int, timeout: float = 8.0) -> dict | None:
+    """用 IM 事件缓冲确认浏览器发送；返回匹配的自身消息事件。"""
+    try:
+        from ..im_manager import get_manager
+
+        manager = get_manager()
+        my_uid = int(auth.get_uid())
+    except Exception:
+        return None
+    deadline = time.time() + max(0.0, timeout)
+    seen = int(before_seq)
+    while time.time() < deadline:
+        data = manager.events(after_seq=seen, limit=200, wait_seconds=0)
+        for event in data.get("events", []):
+            seen = max(seen, int(event.get("seq") or 0))
+            if (
+                int(event.get("type") or 0) == 7
+                and int(event.get("uid") or 0) == my_uid
+                and str(event.get("conversation_id") or "") == str(conversation_id)
+                and str(event.get("text") or "") == str(text)
+            ):
+                return event
+        time.sleep(0.4)
+    return None
+
+
+def _browser_send(
+    config,
+    auth,
+    *,
+    text: str,
+    target_uid: str = "",
+    target_name: str = "",
+    conversation_id: str = "",
+    conversation_type: int = 1,
+    api_receipt: dict | None = None,
+) -> dict:
+    """调用网页端发送器，并把 API 回执一起返回，方便对照。"""
+    from ..im_browser import get_browser_sender
+
+    before_seq = 0
+    try:
+        from ..im_manager import get_manager
+
+        before_seq = get_manager().last_seq()
+    except Exception:
+        pass
+
+    result = get_browser_sender(config).send_text(
+        cookies=auth.cookie,
+        text=text,
+        target_uid=target_uid,
+        target_name=target_name,
+        conversation_id=conversation_id,
+        conversation_type=conversation_type,
+    )
+    if result.get("ok") and not result.get("server_message_id"):
+        event = _confirm_browser_delivery(
+            auth, text=text, conversation_id=conversation_id,
+            before_seq=before_seq,
+        )
+        if event:
+            result["server_message_id"] = event.get("server_message_id") or 0
+            result["delivery"] = "im_event"
+            result["confirmed"] = True
+        else:
+            result["confirmed"] = False
+    if api_receipt:
+        result["api_status_code"] = api_receipt.get("status_code")
+        result["api_send_status"] = api_receipt.get("send_status")
+    return result
 
 
 def _card_kwargs(**values: Any) -> dict:
@@ -250,13 +364,39 @@ def im_send_text_to_conversation(
         kwargs["mentioned_users"] = mentioned
     if ref_info:
         kwargs["ref_msg_info"] = ref_info
-    ok = DouyinAPI.send_msg(
+    delivered, receipt, _resp = DouyinAPI.send_msg_detail(
         auth, str(conversation_id), short_id, ticket, content, **kwargs
     )
-    return {"ok": bool(ok), "conversation_id": str(conversation_id),
+    base = {"conversation_id": str(conversation_id),
             "conversation_short_id": short_id, "conversation_type": ctype,
             "mentioned": mentioned, "emojis": emojis or [],
             "reply_to": (ref_info or {}).get("referenced_message_id")}
+    if delivered:
+        return {"ok": True, "via": "api", **base}
+
+    config = _browser_fallback_config()
+    if config and _is_message_check_failure(receipt):
+        if mentioned or ref_info:
+            return {"ok": False, "via": "api", **base,
+                    "status_code": receipt.get("status_code"),
+                    "send_status": receipt.get("send_status"),
+                    "browser_fallback": "skipped_rich_message"}
+        target_uid = _peer_uid(conversation_id) if ctype == 1 else ""
+        target_name = _group_name(auth, conversation_id) if ctype == 2 else ""
+        browser_text = "".join(str(token) for token in (emojis or [])) + (text or "")
+        browser = _browser_send(
+            config, auth, text=browser_text, target_uid=target_uid,
+            target_name=target_name, conversation_id=str(conversation_id),
+            conversation_type=ctype, api_receipt=receipt,
+        )
+        return {**browser, "via": "browser", **base}
+
+    return {"ok": False, "via": "api", **base,
+            "status_code": receipt.get("status_code"),
+            "send_status": receipt.get("send_status"),
+            "check_code": receipt.get("check_code"),
+            "tips": receipt.get("tips"),
+            "trace_id": receipt.get("trace_id")}
 
 
 @write_tool
@@ -282,9 +422,36 @@ def im_send_text(target: str, text: str = "", mentions: list[dict] | None = None
         kwargs["mentioned_users"] = mentioned
     if ref_info:
         kwargs["ref_msg_info"] = ref_info
-    ok = DouyinAPI.send_msg(auth, conversation_id, short_id, ticket, content, **kwargs)
-    return {"ok": bool(ok), "to": target, "mentioned": mentioned,
-            "emojis": emojis or [], "reply_to": (ref_info or {}).get("referenced_message_id")}
+    delivered, receipt, _resp = DouyinAPI.send_msg_detail(
+        auth, conversation_id, short_id, ticket, content, **kwargs
+    )
+    base = {"to": target, "mentioned": mentioned,
+            "emojis": emojis or [],
+            "reply_to": (ref_info or {}).get("referenced_message_id")}
+    if delivered:
+        return {"ok": True, "via": "api", **base}
+
+    config = _browser_fallback_config()
+    if config and _is_message_check_failure(receipt):
+        if mentioned or ref_info:
+            return {"ok": False, "via": "api", **base,
+                    "status_code": receipt.get("status_code"),
+                    "send_status": receipt.get("send_status"),
+                    "browser_fallback": "skipped_rich_message"}
+        browser_text = "".join(str(token) for token in (emojis or [])) + (text or "")
+        browser = _browser_send(
+            config, auth, text=browser_text, target_uid=str(_uid),
+            conversation_id=str(conversation_id), conversation_type=1,
+            api_receipt=receipt,
+        )
+        return {**browser, "via": "browser", **base}
+
+    return {"ok": False, "via": "api", **base,
+            "status_code": receipt.get("status_code"),
+            "send_status": receipt.get("send_status"),
+            "check_code": receipt.get("check_code"),
+            "tips": receipt.get("tips"),
+            "trace_id": receipt.get("trace_id")}
 
 
 @write_tool

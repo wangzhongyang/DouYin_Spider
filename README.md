@@ -218,6 +218,9 @@ MCP_LOGIN_MAX_FAILS=5                     # 同 IP 失败几次后锁定
 MCP_LOGIN_LOCK_SECONDS=300
 MCP_LOG_LEVEL=INFO                        # loguru 级别
 MCP_LOG_DIR=logs                          # 相对项目根目录；每天一份，保留 3 天
+MCP_IM_BROWSER_FALLBACK=off               # on=8610/8611 时用网页端 Chrome 兜底
+MCP_IM_BROWSER_HEADLESS=on                # 兜底浏览器无头模式；被识别时可改 off
+MCP_IM_BROWSER_PROFILE=datas/browser_profile
 ```
 
 `MCP_SECRET_KEY` 留空会自动生成到 `datas/mcp/secret.key`（0600），用于给
@@ -350,6 +353,53 @@ HTTP/WS 通道无关。
 也不是 WS/HTTP 通道问题。遇到时降低发送频率、隔一段时间再试；不要在参数上
 连续试，频繁重试可能延长风控时间。回执解析会把 `send_status` 和业务
 `status_code` 分开记录，方便下次对照。
+
+#### 私信 8610/8611 的网页端兜底
+
+账号本身没被封、网页端还能发时，API 的 8610/8611 可以用**网页端兜底**绕过：
+
+1. 安装可选依赖（不影响爬虫本体）：
+
+```bash
+pip install -r requirements-browser.txt
+```
+
+2. 用本机 Chrome 登录一次抖音，profile 保存在 `datas/browser_profile`
+   （已 gitignore）：
+
+```bash
+python -m mcp_server.im_browser login
+```
+
+3. `.env` 打开兜底：
+
+```dotenv
+MCP_IM_BROWSER_FALLBACK=on
+MCP_IM_BROWSER_HEADLESS=on          # 被识别时可改 off
+MCP_IM_BROWSER_PROFILE=datas/browser_profile
+MCP_IM_BROWSER_TIMEOUT=120
+MCP_IM_BROWSER_IDLE=300             # 空闲多少秒关闭浏览器，释放内存
+```
+
+行为：
+
+- 只有 API 回执是 `8610/8611 + send_status=3 + 没有 server_message_id`
+  这种**明确未投递**才触发，避免把网络超时等不确定失败重发成两条。
+- 用 Patchright 启动系统 Chrome（`channel="chrome"`），复用持久 profile 和
+  当前 Cookie，在网页聊天里输入并点击发送；默认无头运行。
+- 只支持纯文本。带 `mentions` 或 `reply` 的消息会跳过兜底并返回
+  `browser_fallback=skipped_rich_message`，避免发出缺 richTextInfos 的消息。
+- 返回里 `via=browser`：
+  - `delivery=receipt`：拿到了网页端 `message/send` 回执
+  - `delivery=editor_cleared`：回执没被 Playwright 捕获，但输入框已清空
+  - `delivery=im_event`：用 IM 事件缓冲确认，并补上 `server_message_id`
+- 浏览器是独立进程，首次发送要加载网页（约 10–20 秒）；空闲
+  `MCP_IM_BROWSER_IDLE` 秒后自动关闭。服务日志里会有
+  `浏览器私信已提交` / `浏览器私信未投递`。
+
+限制：兜底依赖本机 Chrome 和 profile 登录态；profile 失效、验证码、网页改版
+都会让它失败。它不是“永久绕过风控”，只是把 API 侧的 8610/8611 换成网页端
+的受信任会话，仍建议低频发送。
 
 #### 私信接收（WebSocket 推送）
 
@@ -557,6 +607,7 @@ ingress:
 | 26/12/05 | - 明确私信语音能力边界：Web / 桌面端通道都不支持发送语音（仅支持接收 type=17）；补全 APK 反编译得到的移动端协议（AudioContent、message_type 17/109、`upload/file/` 与 `im/audio/upload/`）；记录桌面端 `10509` 原生鉴权与注入不可行的实测结论；`send_audio` / `upload_audio` 保持显式 `NotImplementedError` |
 | 26/12/10 | - 私信发送回执补记 `send_status`（与业务 `status_code` 分开）；记录 `8610 / check_code=2` 为服务端临时风控：21:35-22:26 全部失败、23:09 未改代码恢复，重放网页请求 / 浏览器 XHR / 改签名参数均不能稳定复现；确认当前 pcim `webSocketLevel=PushOnly`，发送走 HTTP |
 | 26/12/12 | - 实测私信 WS 直发：绕过 PC SDK 向 frontier WS 发 `cmd=100`，服务端回 `8611 / send_status=3 / check_code=2`，仍不投递；确认 `SendMsgHandler.forceHttp()` 硬编码 `true`，8610/8611 是消息校验层风控，与 HTTP/WS 通道无关 |
+| 26/12/14 | - 新增私信网页端兜底：API 返回 `8610/8611 + send_status=3` 且无 `server_message_id` 时，用 Patchright + 本机 Chrome 持久 profile 在网页聊天发送；只发纯文本，@/引用跳过；通过 IM 事件缓冲确认并补 `server_message_id`。实测网页端发送成功，`server_message_id` 正常返回 |
 
 ## 🤝 欢迎贡献 PR
 

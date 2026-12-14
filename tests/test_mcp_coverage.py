@@ -522,14 +522,14 @@ def test_im_send_text_to_conversation_autofills_ticket(monkeypatch):
             conversation_id=conversation_id, short_id=short_id,
             ticket=ticket, content=content, kwargs=kwargs,
         )
-        return True
+        return True, {"status_code": 0, "send_status": 0}, {}
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
         DouyinAPI, "resolve_conversation_ticket",
         staticmethod(lambda auth, short_id, conversation_type=1, conversation_id="", ticket="": "tk2"),
     )
-    monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
+    monkeypatch.setattr(DouyinAPI, "send_msg_detail", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation("g-1", "42", "回复", conversation_type=2)
     assert result["ok"] is True and result["conversation_type"] == 2
     assert captured == {
@@ -682,14 +682,14 @@ def test_im_send_text_to_conversation_forwards_mentions_and_reply(monkeypatch):
             conversation_id=conversation_id, short_id=short_id, ticket=ticket,
             content=content, kwargs=kwargs,
         )
-        return True
+        return True, {"status_code": 0, "send_status": 0}, {}
 
     monkeypatch.setattr(im_tools, "douyin_auth", lambda: object())
     monkeypatch.setattr(
         DouyinAPI, "resolve_conversation_ticket",
         staticmethod(lambda *args, **kwargs: "tk"),
     )
-    monkeypatch.setattr(DouyinAPI, "send_msg", staticmethod(fake_send))
+    monkeypatch.setattr(DouyinAPI, "send_msg_detail", staticmethod(fake_send))
     result = im_tools.im_send_text_to_conversation(
         "g-1", "42", "你好", conversation_type=2,
         mentions=[{"uid": "7", "name": "李四"}],

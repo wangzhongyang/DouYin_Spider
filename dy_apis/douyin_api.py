@@ -2868,12 +2868,17 @@ class DouyinAPI:
         return token, device_id
 
     @staticmethod
-    def _send_message_raw(auth, conversation_id, conversation_short_id, ticket,
-                          message_type, content, *, ext=None,
-                          mentioned_users=None, client_message_id=None,
-                          conversation_type=1, ref_msg_info=None,
-                          **kwargs) -> bool:
-        """Send one already-built PC IM message payload.
+    def _send_message_raw_detail(auth, conversation_id, conversation_short_id, ticket,
+                                 message_type, content, *, ext=None,
+                                 mentioned_users=None, client_message_id=None,
+                                 conversation_type=1, ref_msg_info=None,
+                                 **kwargs) -> tuple[bool, dict, dict]:
+        """Send one already-built PC IM message payload and keep the receipt.
+
+        Returns ``(delivered, receipt, resp_json)``.  The receipt is needed by
+        the browser fallback: only 8610/8611 with ``send_status=3`` and no
+        ``server_message_id`` are unambiguous non-deliveries, so those may be
+        retried through the web UI without risking a duplicate message.
 
         Rich-media helpers upload first and call this method with the message
         type/content returned by :class:`DouyinIMMedia`. Keeping one raw send
@@ -2946,6 +2951,20 @@ class DouyinAPI:
                 receipt['send_status'], receipt['check_code'], receipt['tips'] or '-',
                 receipt['trace_id'] or '-', resp_json,
             )
+        return delivered, receipt, resp_json
+
+    @staticmethod
+    def _send_message_raw(auth, conversation_id, conversation_short_id, ticket,
+                          message_type, content, **kwargs) -> bool:
+        """发送一条已构造好的 PC IM 消息，返回是否投递。
+
+        旧调用方只需要布尔值；需要判断 8610/8611 等回执细节时用
+        :meth:`_send_message_raw_detail`。
+        """
+        delivered, _receipt, _resp = DouyinAPI._send_message_raw_detail(
+            auth, conversation_id, conversation_short_id, ticket,
+            message_type, content, **kwargs,
+        )
         return delivered
 
     @staticmethod
@@ -3034,9 +3053,9 @@ class DouyinAPI:
         return content, mentioned, ref_msg_info
 
     @staticmethod
-    def send_msg(auth, conversation_id, conversation_short_id, ticket,
-                 content: str, **kwargs) -> bool:
-        """发送文本私信（兼容旧调用）。"""
+    def send_msg_detail(auth, conversation_id, conversation_short_id, ticket,
+                        content: str, **kwargs):
+        """发送文本私信并返回 ``(delivered, receipt, resp_json)``。"""
         if isinstance(content, dict):
             payload = content
         else:
@@ -3046,10 +3065,19 @@ class DouyinAPI:
                 "richTextInfos": [],
                 "text": str(content),
             }
-        return DouyinAPI._send_message_raw(
+        return DouyinAPI._send_message_raw_detail(
             auth, conversation_id, conversation_short_id, ticket, DouyinAPI.IM_TEXT, payload,
             **kwargs,
         )
+
+    @staticmethod
+    def send_msg(auth, conversation_id, conversation_short_id, ticket,
+                 content: str, **kwargs) -> bool:
+        """发送文本私信（兼容旧调用）。"""
+        delivered, _receipt, _resp = DouyinAPI.send_msg_detail(
+            auth, conversation_id, conversation_short_id, ticket, content, **kwargs
+        )
+        return delivered
 
     send_text = send_msg
 

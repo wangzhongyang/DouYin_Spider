@@ -194,6 +194,11 @@ class IMMessageManager:
             self._last_event_at = now_ms / 1000
             self._cond.notify_all()
 
+    def last_seq(self) -> int:
+        """当前缓冲里最后一条事件的 seq；没有事件时返回 0。"""
+        with self._lock:
+            return self._seq
+
     def events(self, after_seq: int = 0, limit: int = 50, wait_seconds: int = 0) -> dict:
         limit = max(1, min(int(limit), 500))
         wait = max(0, min(int(wait_seconds), MAX_WAIT_SECONDS))
